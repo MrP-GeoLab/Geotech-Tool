@@ -1,0 +1,323 @@
+export interface ChangelogEntry {
+  revision: number;
+  version: string;
+  date: string;
+  title: string;
+  added?: string[];
+  changed?: string[];
+  fixed?: string[];
+}
+
+export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    revision: 19,
+    version: '1.19',
+    date: '2026-12-05',
+    title: 'VWP Installation Types & Crack Meters (Tell Tale Cracks Optical Scanner)',
+    added: [
+      'Per-Sensor VWP Installation Type Toggle: choose between "Fully Grouted" (no filter sand or bentonite pellet seals) and "Sand Filter" (Filter Sand pocket plus optional Bentonite Pellet Seal layers above and/or below the sand) directly on each piezometer card.',
+      'Bentonite Pellet Above & Below Sand Inputs: add an optional Bentonite Pellet seal layer above the Filter Sand, below the Filter Sand, or both, with From/To (mBGL/ftBGL) and Top/Bottom (mAOD/ftAOD) depth inputs that automatically stay synced when switching depth modes or updating Ground Level.',
+      'Distinct Bentonite Pellet Schematic Color & Legend: Bentonite Pellet seal layers render in a distinct violet colour (#C4B5FD with #6D28D9 border and pellet dots) alongside yellow Filter Sand (#FDE68A) and grey Grout (#E2E8F0), complete with a bottom schematic legend and callout summaries across screen view, PNG, Schematic PDF, and Report PDF exports.',
+      'VWP Report PDF & Excel Export Coverage: Section 2 of the VWP Report PDF and the Piezometers sheet of the VWP Excel workbook now include each sensor\'s Installation Type, Filter Sand interval, and Bentonite Pellet Above/Below depth & elevation columns.',
+      'Crack Meters -> Tell Tale Cracks Automated Photo Scanner: upload, capture via camera, or test with the built-in TT2 sample photo to isolate Layer 1 (1 mm black grid ticks and 4 independent local zeros) and Layer 2 (red crosshair lines) using projective homography and sub-pixel centroiding — measuring Top, Bottom, Left, and Right edges independently to 0.01 mm precision even on angled photos.',
+      'Interactive Tell-Tale Inspection, History & Exports: view isolated Layer 1 & Layer 2 images, inspect 4 zoomed edge loupes, drag TL/TR/BR/BL grid corners or fine-tune +/- 0.01 mm if needed, plot Mean X / Mean Y trend charts, set baselines, and export Tell-Tale workbooks (.xlsx) or PDF inspection reports.',
+      'Windows Desktop Edition & Automated Updates: added an Electron desktop wrapper (/desktop) with offline app:// storage persistence, native Windows Save As file dialogs, an in-app Check/Download/Install Updates dialog, and a GitHub Actions workflow for building Windows .exe installers.',
+    ],
+    changed: [
+      'Updated app version to 1.19 (Revision 19).',
+      'Moved the Project & Borehole selector to the top of the Menu & Projects sidebar above Workspace Mode, and added a fold/unfold toggle on the Boreholes list.',
+      'Existing saved VWP boreholes automatically default to Sand Filter when filter sand depths exist or Fully Grouted when no filter sand is configured.',
+    ],
+  },
+  {
+    revision: 18,
+    version: '1.18',
+    date: '2026-11-28',
+    title: 'VWP Excel Export, Manual Top-up Mode, Saved Reports Archive & Exact Grout Usage',
+    added: [
+      'VWP Installation Excel Export (All Values): added an "Export Excel" button in VWP Installation (and included VWP boreholes in Active Project Excel export) producing a multi-sheet .xlsx workbook (VWP Overview, Piezometers, Grout & Diary) with all borehole metadata, coordinates, bottom-up elevations & spacings, strata layers, photo records, every sensor\'s calibration factors, cert zero vs air difference, Node/Gateway serials, Air/Bucket/Installed Digits, Hz, Ohms/°C, calculated pressure head (mH2O & kPa), grout mix/manual top-up totals, casings used, and site diary entries.',
+      'Manual Top-up Grout Mode (MagEx & VWP): added a standalone "Manual Top-up" tab on the right alongside "By Mix Ratio (Bags)" and "By Amounts / Mix". Choose a top-up mix ratio (preset or custom), optionally enter the Remaining Depth to Top Up (m/ft) to calculate exact top-up annular volume and required Water, Cement, and Bentonite (with a one-tap "Match Batch to Top-Up" button), and/or measure any target material — Water (L), Cement (kg), or Bentonite (kg) — to scale the remaining ingredients without affecting the other calculator tabs or Site Diary logs; displays a dedicated Theoretical Borehole Estimate once remaining depth and mix inputs are entered.',
+      'Saved Reports Archive (Offline IndexedDB) & Save Shift Report: added an explicit "Save Shift Report" button in both the top and bottom toolbars of Shift Report (saving the editable report to the project and storing/updating its PDF copy offline in IndexedDB without prompting to share), alongside automatic offline archiving under Menu -> Saved Reports for every exported Shift Report (PDF/Word), Installation Report, Schematic, Graph, Excel workbook, and JSON backup with search, category filters, in-app PDF/PNG preview, re-save/share, and delete controls.',
+      'Move Shift Reports Between Projects: added a "Move to Project" button in Shift Report so any report created under the wrong project can be moved cleanly to another project.',
+      'Legacy Diary Source Badges & Reversible Recalculation: pre-update Site Diary cards now display "From Note" or "Active Recipe" source badges, smooth-scroll to the Edit form, and include a "Recalculate Legacy Auto-Notes" action with a persistent "Revert to Original Notes" undo button in case of accidental clicks.',
+      'Site Diary "Now" quick-sync button next to Date & Time so you can snap back to the current clock time at any point after manually adjusting a diary timestamp.',
+    ],
+    changed: [
+      'Updated app version to 1.18 (Revision 18).',
+      'Moved "Backup & Sync" from the Manual Readings submenu to the main Workspace Mode tree in the left-hand menu.',
+      'Improved small-batch decimal precision (2 decimal places for small kg/L quantities) across the Grout Calculator, Single Batch Recipe, Site Diary entry logs, and MagEx/VWP Report PDFs.',
+      'Clarified Theoretical Borehole Estimate and Manual Top-up batch summary strips to explicitly indicate "(incl. +X% waste)" alongside the "L neat" water figure whenever overbreak/wastage is above 0%.',
+    ],
+    fixed: [
+      'Fixed Installation Reports, Site Diary totals, and VWP Excel exports recalculating all batches from the last edited mix proportion — each diary entry now snapshots its exact logged water, cement, bentonite, and volume across Main, Top-up, and Custom entries, while reports compare Actual Used strictly against the locked Start Estimate baseline rather than subsequent top-up edits.',
+      'Fixed pre-update diary entries appearing stuck on stale note numbers: expanded legacy note parsing (decimal commas, water-only notes, space-separated label-first values, W:/C:/B: shorthand, standalone L values alongside cement/bentonite, 0-mix batch notes, and multi-batch summation), auto-refreshed stale auto-generated batch note text when editing entries, and added reversible legacy auto-note recalculation.',
+      'Fixed Android tablet file saving by requesting storage permissions when supported, falling back to app-scoped External/Data storage when Android Scoped Storage restricts public Documents writes, and sharing exported files via the Capacitor Share files array.',
+      'Fixed Site Diary entry timestamps reusing the stale timestamp from the previous note or when the panel first opened — untouched new entries now continuously track the live current date & time and stamp accurately at the moment you click "Add Diary Entry".',
+    ],
+  },
+  {
+    revision: 17,
+    version: '1.17',
+    date: '2026-11-26',
+    title: 'VWP Zero Cert Digits, Diary Casing Tracking, Schematic Text & Custom Export Names',
+    added: [
+      'VWP Calibration Cert 0 PSI / 0 kPa Avg. Digits: enter manually or extract automatically from PDF calibration certificates (Avg. column at 0 PSI / 0 kPa), compare live against Air Base readings in the UI, and include both Cert Zero and Air vs Cert difference in the VWP Report PDF.',
+      'Site Diary Casing Tracking (MagEx & VWP): log casings used directly in Site Diary entries by specifying casing dimension (e.g. 42mm or 19mm sacrificial), section length, and number of sections used across separate entries (automatically defaulting mixes to 0 when logging casing-only entries), with grouped totals in the Diary summary, Shift Report "Pull from Site Diary", and both MagEx and VWP Report PDFs.',
+      'Shift Report Editable Word (.docx) Export: export the complete Shift Report (logo, header table, work types, tasks, equipment, staff, quantities, SHEQ checklist, signature image, and 2-column photo records) as a .docx file ready to edit in Microsoft Word.',
+      'Geological Strata Log in Report PDFs (MagEx & VWP): both full installation PDF reports now include a complete Geological Strata Log table with From/To depths, layer thickness, mAOD/ftAOD elevation range, color swatch, and full multiline wrapped geological descriptions.',
+      'Adjustable Schematic Text Size (MagEx & VWP): added a Text Size control (80%–160%, default 120%) directly on both installation schematics with dynamic column spacing and anti-collision gaps so larger labels remain crisp without overlapping.',
+      'Custom File Naming for All Exports: every export across the app (PDF reports, schematics, Shift Report PDF/Word, Graphs, PNG images, Excel workbooks, and JSON backups) now opens a Name Export File dialog so you can name or rename the file before saving or sharing.',
+    ],
+    changed: [
+      'Updated app version to 1.17 (Revision 17).',
+      'Updated VWP Calculated Water Pressure Head formula from (Bucket Base Readings - Installed Readings) to (Installed Readings - Base Readings) x Linear mH2O Factor, and removed the Tip / Piezometric Level box from the head summary.',
+      'Grout Calculator now shows estimated cement and bentonite quantities in kg directly beneath the estimated bag counts, plus theoretical water volume in L.',
+      'MagEx & VWP Report PDFs Section 3 now present a side-by-side Estimated (Design) vs Actual Used (Diary) comparison table including total kg, bags, grout volume (L), and water in L (kg).',
+      'Both "+1 Mix Now" and "Add Diary Entry" now record exact kg of cement, kg of bentonite, and L of water inside each grouting entry (shown in the Site Diary log and PDF report instead of generic batch counts).',
+      'Shift Report Operative Names, Task Description, and Photo Description fields — plus MagEx & VWP Strata Soil/Rock Descriptions — now auto-expand vertically across multiple lines when pressing Enter (and wrap across multiple lines in schematics, PDF, and Word exports).',
+      'MagEx & VWP Schematic Drawings now display full wrapped multiline strata descriptions clipped cleanly within each layer box instead of truncating to a single short line.',
+    ],
+    fixed: [
+      'Fixed PDF report pagination so section headings (such as "3. Grout Mix Design & Materials Consumed") automatically move to the next page with their table/content instead of remaining orphaned at the bottom of a page.',
+    ],
+  },
+  {
+    revision: 16,
+    version: '1.16',
+    date: '2026-11-24',
+    title: 'VWP mAOD & Bottom-Up Spacings, Shift Report Signatures & Input Fixes',
+    added: [
+      'VWP Elevation Input Mode (mBGL / mAOD): enter borehole base, piezometer tip elevations, filter sand zones, and strata directly in mAOD (including negative elevations) with automatic conversion to mBGL when Ground Level is set.',
+      'VWP Bottom-Up Spacings: shows distances from Bottom of Casing to the deepest piezometer and upward between piezometers in a Calculated Elevations & Piezometer Spacings table, sensor summaries, schematic dimension brackets, and the VWP Report PDF.',
+      'Shift Report real signature support: upload a signature photo or handwrite a signature directly on screen and embed it in the exported Shift Report PDF.',
+    ],
+    changed: [
+      'Updated app version to 1.16 (Revision 16) and reordered the left-hand tree: VWP Installation, MagEx Installation, Manual Readings, IPX Installation, Shift Report, Changelog.',
+      'Updated Shift Report with the new company logo and automatic copy of each task row\'s "To" time into the next row\'s "From" time.',
+      'Shortened the mobile top-bar title to "Geotech Tool" so it no longer overlaps the "+ New Reading" button.',
+    ],
+    fixed: [
+      'Fixed Grout Calculator and VWP numeric inputs snapping back to "0" while deleting, so values can be cleared and retyped smoothly.',
+      'Fixed VWP schematic yellow Filter Sand rectangle appearing below the casing when Filter Sand bounds are omitted or near the borehole base.',
+    ],
+  },
+  {
+    revision: 15,
+    version: '1.15',
+    date: '2026-11-23',
+    title: 'Geotechnical Installation Tool Rename, MagEx Graphs & VWP Refinements',
+    added: [
+      'New "Shift Report" section in the left-hand tree implementing the daily Shift Report template: easy form entry for job/shift hours, Work Types, Tasks (including pulling entries from Site Diary), Delays, Equipment, Agency Staff, Quantities, SHEQ Checklist, site photos with descriptions, and PDF export.',
+      'New "Graphs" tab under Manual Readings (MagEx boreholes): plots all magnets on one zoomable chart (100%–800% slider & pinch-zoom) with Δ vs Baseline (#1), Δ vs Previous, and Depth modes, Equal Steps / Time Scale X-axis, Magnets Visible and Dates Visible filters, interactive point inspection, and clear PDF/PNG export.',
+      'Added Ohms (Ω) / °C unit selector for VWP Thermistor Temperature with automatic Steinhart-Hart conversion to °C.',
+    ],
+    changed: [
+      'Renamed app from "MagEx Tool" to "Geotechnical Installation Tool" (v1.15, Revision 15) across the header, exports, and installed app metadata while keeping saved local data intact.',
+      'Made Manual Readings, voice logging, and Excel import/export strictly available for MagEx boreholes only (separating VWP boreholes under VWP Installation).',
+      'Renamed VWP base reading to "Bucket Base Readings", updated water pressure head calculation to (Bucket Base Readings - Installed Readings) x Linear mH2O factor, corrected kPa-to-mH2O linear factor conversion to x 0.101972, and removed Surface Casing Depth from VWP Installation.',
+    ],
+    fixed: [
+      'Fixed VWP reading inputs with decimal commas and stale state updates so Calculated Water Pressure Head updates live and indicates missing inputs.',
+    ],
+  },
+  {
+    revision: 14,
+    version: '1.14',
+    date: '2026-11-23',
+    title: 'VWP Installation, PDF Calibration Extractor & Tree-Only Navigation',
+    added: [
+      'New "VWP Installation" section in the left-hand tree with expandable "Design & Schematic", "Grout Calculator", and "Site Diary" sub-views.',
+      'Vibrating Wire Piezometer (VWP) details per sensor: upload a PDF calibration certificate (offline client-side extraction) or enter values manually for Serial Number, Linear Factor (K) in kPa/digit, and Linear Factor in mH2O/digit — automatically converting scientific inputs like "-1.03095E-1" into full decimal digits ("-0.103095").',
+      'Air Base Reading, Bucket Base Reading, and Installed Reading inputs with automatic bidirectional Frequency (Hz) <-> Digits conversion (Digits = Hz^2 x 10^-3) and live Calculated Water Pressure Head in mH2O using (Bucket Base Readings - Installed Readings) x Linear mH2O factor.',
+      'Node Serial Number and Gateway Serial Number fields on each piezometer installation reading, plus interactive VWP Borehole Schematic (PNG/PDF export), Grout Mix Calculator, Site Diary, and full multi-page VWP Report PDF.',
+      'Pre-populated sample VWP installation records (BH-PZ-01 and BH-PZ-02) plus a 1-click "Load Sample VWP Installation Records" option for existing workspaces.',
+    ],
+    changed: [
+      'Updated app version to 1.14 (Revision 14).',
+      'Removed the redundant "Installation | Readings | IPX Check" tabs from the main app window so module navigation stays cleanly in the left-hand tree.',
+    ],
+  },
+  {
+    revision: 13,
+    version: '1.13',
+    date: '2026-11-20',
+    title: 'Grout Mix Calculator, Site Diary & Full Installation Report PDF',
+    added: [
+      'Grout Mix Calculator inside MagEx Installation: switch between "By Mix Ratio" (custom Water : Cement : Bentonite weight ratios & geotechnical presets) and "By Amounts / Mix" (enter Water L, Cement kg, and Bentonite kg per batch to calculate the weight ratio automatically), alongside borehole & casing diameters, wastage %, and bag weights.',
+      'Per-Borehole Site Diary inside MagEx Installation: log timestamped field stages, author notes, and mixes done (including a quick "+1 Mix Now" rig button) while automatically summing total grout pumped (L) vs theoretical volume and total cement & bentonite used (both kg and exact/whole bags).',
+      'Full End-of-Installation PDF Report export ("Report PDF"): generates a multi-page A4 report combining borehole geometry & coordinates, bottom-up Calculated Elevations, Grout Mix Design & Materials Consumed, the Site Diary Log, high-resolution Installation Schematic SVG, and attached Site Photos.',
+    ],
+    changed: [
+      'Updated app version to 1.13 (Revision 13).',
+      'Added expandable "Design & Schematic", "Grout Calculator", and "Site Diary" tree items under MagEx Installation in the left-hand menu (synced with the in-page sub-tabs) while keeping the schematic mounted for instant Report PDF generation from any view.',
+    ],
+  },
+  {
+    revision: 12,
+    version: '1.12',
+    date: '2026-11-20',
+    title: 'Depth Profile Default Casing (Datum + 0.5m), Excel Parser & Installation Separation',
+    added: [
+      'Depth Profile now defaults Bottom of Casing to Datum + 0.5 m (or unit equivalent) when casing depth is omitted in an imported Excel file, and uses the specified casing depth whenever present.',
+      'MagEx Installation magnet configurations now automatically link into Manual Readings (displaying configured depth summary and pre-populating magnet labels for the first survey).',
+      'Added Installation Date & Time to MagEx Installation: validates against existing readings for the borehole ID (showing an error if on/after existing readings) and treats an earlier installation date as Baseline (#1) in Manual Readings and Depth Profile.',
+    ],
+    changed: [
+      'Updated app version to 1.12 (Revision 12).',
+      'Kept Excel-imported boreholes separate from the MagEx Installation tab until installation details are explicitly added; entering an existing borehole ID in MagEx Installation now links directly to that borehole instead of creating a duplicate.',
+      'Ordered the MagEx Installation Calculated Elevations table from the bottom upward (Bottom of Casing → Datum → M01, M02… → Ground Level → TOC), showing only the spacings/columns relevant to the chosen placement mode by default with a "Chosen Mode / Show All" toggle.',
+      'Linked all three MagEx Installation placement modes (Depth below GL, Distance from Casing Base, and Between Points) so editing measurements in any mode automatically recalculates the other two modes.',
+    ],
+    fixed: [
+      'Fixed Excel auto-detection for "Dates as Rows" workbooks with Project/Borehole header rows, European dot dates (DD.MM.YYYY), Excel serial dates, unit-suffixed numbers, and negative below-GL depth values (automatically ignores the negative sign on import).',
+      'Fixed Depth Profile showing an empty graph, missing displacement bars, or a 1 m casing bottom after switching to or importing a borehole.',
+      'Eliminated overlapping Casing Depth / Casing Bottom labels and updated Depth Profile to always draw the casing extending above Ground Level for clarity even when stick-up height is unspecified.',
+      'Removed the redundant Open Menu & Projects button from the MagEx Installation add-borehole card and fixed blank Ground Level / zero stick-up display in Calculated Elevations.',
+      'Added automatic PWA Service Worker update checks and one-time reload on update so published Share link updates appear for returning users.',
+    ],
+  },
+  {
+    revision: 11,
+    version: '1.11',
+    date: '2026-11-20',
+    title: 'Multi-Tab Excel Import, Auto Project Matching & Per-Tab Borehole Creation',
+    added: [
+      'Multi-Tab Workbook Import ("All Tabs"): uploading an Excel workbook with multiple borehole tabs automatically treats each tab as a new borehole and imports all selected tabs in one click.',
+    ],
+    changed: [
+      'Updated app version to 1.11 (Revision 11).',
+      'Excel importer now reads Project, Borehole, Location, Unit, and Summary metadata headers at the top of each sheet, automatically matching an existing project by name or creating a new project when a different project name is specified.',
+    ],
+    fixed: [
+      'Fixed Excel import defaulting to the currently active borehole instead of creating a new borehole or matching/creating the sheet’s Project.',
+      'Skipped duplicate "(Adj incl. Ext/Red)" rows when re-importing exported spreadsheets.',
+    ],
+  },
+  {
+    revision: 10,
+    version: '1.10',
+    date: '2026-11-19',
+    title: 'Mobile Field Layout, Larger Typography & IPX Voice Top/Bottom Fix',
+    changed: [
+      'Updated app version to 1.10 (Revision 10) and added the small "v1.10" label directly below MagEx Tool in the top bar.',
+      'Converted navigation to a mobile slide-over Menu drawer plus a clean top workspace switcher (Installation / Readings / IPX Check) and sub-view tabs so mobile screens start directly on your work.',
+      'Increased body typography, input sizes (16px mobile inputs), and touch targets (42px–48px buttons) across all modules for easy outdoor phone operation.',
+      'Aligned IPX Installation voice controls with MagEx Readings (Start Voice Input / Stop Listening, Audio On/Off spoken feedback, live Hearing transcript, Skip Casing button, and full commands: "go back", "skip", "next", "clear", "add magnet", "stop readings").',
+    ],
+    fixed: [
+      'Fixed IPX Installation voice parser so "datum bottom", "bottom", "top", "bottom 4.65", and "M01 bottom 18.20" accurately route into the spoken Top or Bottom field even with speech punctuation or Android speech variants, without needing separate Top/Bottom toggle buttons.',
+    ],
+  },
+  {
+    revision: 9,
+    version: '1.09',
+    date: '2026-11-19',
+    title: 'Collapsible App Tree, Extensions/Reductions, MagEx & IPX Installation',
+    added: [
+      'Collapsible left-hand App Tree (show/hide to save screen space) with sections: Project & Borehole, MagEx Installation, Manual Readings, IPX Installation, and Changelog.',
+      'Casing Extension (+) / Reduction (-) tracking per survey: shows both raw measured values and adjusted values (including extension/reduction), highlights changed columns, and keeps displacement deltas accurate.',
+      'Survey Comments with quick condition tags (e.g. damaged casing, wet conditions) stored per survey.',
+      'MagEx Installation tab: manual & voice entry for borehole details, strata layers, Ground Level (mAOD), TOC stick-up, split coordinates (E/N, Lat/Lon, or Both in separate boxes exported to Picture/PDF), What3Words, mBGL/mAOD table, 3 placement modes (Depth below GL, Distance from Casing Base, or Sequential Spacing Base→Datum→M01) with live mode-specific schematic dimension rails, PNG/PDF export, live Camera Capture modal, and compressed photo records.',
+      'IPX Installation tab: manual & voice Top/Bottom entry for Datum and magnets, auto-center calculation, >500 mm spread error highlight, zoomable distance sketch (casing bottom → datum → M01...), and PNG/PDF export.',
+      'Simplified in-app Changelog tab.',
+    ],
+    changed: [
+      'Renamed app from "MagEx Readings" to "MagEx Tool" across the UI, exports, and installed app metadata (keeping local storage data intact).',
+      'Updated app version to 1.09 (Revision 9) and kept database normalization backward-compatible so updates preserve existing data.',
+      'Removed redundant top navigation tabs from the header so only the active left-hand App Tree selection is shown.',
+      'Linked Depth Profile to MagEx Installation data so the PVC casing visibly extends above Ground Level when TOC stick-up is set.',
+    ],
+    fixed: [
+      'Moved the green Ground Level label cleanly to the left side of the MagEx schematic so it no longer overlaps the casing.',
+      'Fixed Depth Profile displacement graph so negative bars and labels extend clearly to the left of 0 Δ and positive bars and labels extend to the right across both Δ vs Previous and Δ vs Baseline modes.',
+      'Inlined SVG typography styles, standardized export fonts, normalized Unicode arrows for PDF Helvetica, and dynamically wrapped/single-columned PDF metadata so MagEx and IPX PNG/PDF exports render cleanly with zero overlapping text.',
+    ],
+  },
+  {
+    revision: 8,
+    version: '1.08',
+    date: '2026-11-18',
+    title: 'Depth Profile Pinch-Zoom Isolation & Versioning',
+    changed: [
+      'Set app version number to 1.08 matching Revision 8 and displayed it in the header and Backup & Sync panel.',
+    ],
+    fixed: [
+      'Isolated two-finger pinch-to-zoom to the Depth Profile graph (anchored around finger midpoint) so the app window no longer zooms.',
+      'Guarded horizontal tab swipe against multi-finger pinch gestures.',
+    ],
+  },
+  {
+    revision: 7,
+    version: '1.07',
+    date: '2026-11-18',
+    title: 'Depth Profile Swipe Fix',
+    fixed: [
+      'Fixed accidental tab switching while panning or inspecting inside the Depth Profile SVG chart.',
+    ],
+  },
+  {
+    revision: 6,
+    version: '1.06',
+    date: '2026-11-18',
+    title: 'Zoomable Depth Profile & Swipe Navigation',
+    added: [
+      'Adjustable Depth Profile zoom (100%–800% via +/- buttons, slider, pinch, and Ctrl/Cmd+wheel) plus From 0 m / Focus Magnets range toggle.',
+      'Anti-overlap label spacing with leader lines for closely spaced magnets.',
+      'Left/right swipe navigation across tabs.',
+    ],
+  },
+  {
+    revision: 5,
+    version: '1.05',
+    date: '2026-11-18',
+    title: 'Voice Stop & Save Commands',
+    added: [
+      'Voice commands "stop", "stop readings", "finish readings", and "end readings" to stop microphone input and save the borehole survey.',
+    ],
+  },
+  {
+    revision: 4,
+    version: '1.04',
+    date: '2026-11-18',
+    title: 'Android APK File Export Support',
+    fixed: [
+      'Fixed Excel (.xlsx) and JSON backup exports inside Android APKs using native Capacitor Filesystem + Share.',
+    ],
+  },
+  {
+    revision: 3,
+    version: '1.03',
+    date: '2026-11-17',
+    title: 'Android Runtime Microphone Permission Flow',
+    fixed: [
+      'Requested microphone permission cleanly before starting SpeechRecognition on Android WebView and clarified mic error messages.',
+    ],
+  },
+  {
+    revision: 2,
+    version: '1.02',
+    date: '2026-11-17',
+    title: 'PWA Offline Installability',
+    added: [
+      'Offline service worker caching, install banners, and generated PNG/maskable app icons.',
+    ],
+  },
+  {
+    revision: 1,
+    version: '1.01',
+    date: '2026-11-17',
+    title: 'Branding, Logo & Borehole Sequence',
+    changed: [
+      'Renamed app to MagEx Readings with custom logo and updated reading input sequence to: 1. Casing Depth (optional) → 2. Datum → 3. M01, M02...',
+    ],
+  },
+  {
+    revision: 0,
+    version: '1.00',
+    date: '2026-11-17',
+    title: 'Initial Application Build',
+    added: [
+      'Project & borehole local storage, manual & voice reading logger, Δ Prev / Δ Base table, SVG depth profile, Excel import/export, and JSON backup/merge.',
+    ],
+  },
+];

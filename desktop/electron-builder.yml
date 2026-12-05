@@ -1,0 +1,30 @@
+appId: com.magex.readings.desktop
+productName: Geotechnical Installation Tool
+copyright: Copyright © Geotechnical Installation Tool
+directories:
+  output: ../release-windows
+files:
+  - main.cjs
+  - preload.cjs
+  - from: ../dist
+    to: dist
+    filter:
+      - '**/*'
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: ../public/pwa-512x512.png
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Geotechnical Installation Tool
+
+publish:
+  provider: github
+  owner: MrP-GeoLab
+  repo: Geotech-Tool

@@ -1,0 +1,3504 @@
+import { jsPDF } from 'jspdf';
+import {
+  CompressedPhoto,
+  ReadingUnit,
+  ShiftReport,
+  ShiftWorkType,
+  SiteDiaryEntry,
+  StrataLayer,
+  TellTaleCrackMeter,
+  TellTaleReading,
+} from '../types/extensometer';
+import {
+  formatDateTimeShort,
+  GroutSummary,
+  resolveDiaryEntryMaterials,
+} from './calculations';
+import { ExportResult, saveOrShareFile } from './fileExport';
+
+/**
+ * jsPDF's built-in Helvetica font only supports Windows-1252 / Latin-1 glyphs.
+ * Replace Unicode arrows/dashes with crisp ASCII equivalents before measuring
+ * or drawing text so label widths and alignment never corrupt or overlap.
+ */
+function toPdfSafeText(input: string): string {
+  return input
+    .replace(/\u2192|→/g, '->')
+    .replace(/\u2194|↔/g, '<->')
+    .replace(/\u2191|↑/g, '+')
+    .replace(/\u00b7|·/g, '|')
+    .replace(/[\u2013\u2014–—]/g, '-')
+    .replace(/\u00b1|±/g, '+/-')
+    .replace(/[^\x20-\xFF]/g, ' ');
+}
+
+function inlineComputedSvgStyles(source: SVGSVGElement, clone: SVGSVGElement) {
+  const origEls = Array.from(source.querySelectorAll('*'));
+  const cloneEls = Array.from(clone.querySelectorAll('*'));
+
+  for (let i = 0; i < origEls.length && i < cloneEls.length; i++) {
+    const origEl = origEls[i];
+    const cloneEl = cloneEls[i];
+    const cs = window.getComputedStyle(origEl);
+    const tag = origEl.tagName.toLowerCase();
+
+    if (tag === 'text' || tag === 'tspan') {
+      if (!cloneEl.getAttribute('fill') && cs.fill) {
+        cloneEl.setAttribute('fill', cs.fill);
+      }
+      if (!cloneEl.getAttribute('font-size') && cs.fontSize) {
+        cloneEl.setAttribute('font-size', cs.fontSize);
+      }
+      if (!cloneEl.getAttribute('font-weight') && cs.fontWeight) {
+        cloneEl.setAttribute('font-weight', cs.fontWeight);
+      }
+      if (!cloneEl.getAttribute('font-family') && cs.fontFamily) {
+        cloneEl.setAttribute('font-family', cs.fontFamily);
+      }
+      if (cs.paintOrder && cs.paintOrder !== 'normal') {
+        (cloneEl as SVGElement).style.paintOrder = cs.paintOrder;
+      }
+      if (cs.stroke && cs.stroke !== 'none') {
+        cloneEl.setAttribute('stroke', cs.stroke);
+        cloneEl.setAttribute('stroke-width', cs.strokeWidth);
+      }
+    } else {
+      if (!cloneEl.getAttribute('fill') && cs.fill) {
+        cloneEl.setAttribute('fill', cs.fill);
+      }
+      if (!cloneEl.getAttribute('stroke') && cs.stroke && cs.stroke !== 'none') {
+        cloneEl.setAttribute('stroke', cs.stroke);
+      }
+    }
+  }
+}
+
+function serializeSvgToCanvas(
+  svgElement: SVGSVGElement,
+  scale = 2
+): Promise<HTMLCanvasElement> {
+  return new Promise((resolve, reject) => {
+    const clone = svgElement.cloneNode(true) as SVGSVGElement;
+    inlineComputedSvgStyles(svgElement, clone);
+
+    const viewBoxAttr = clone.getAttribute('viewBox');
+    let vbWidth = 960;
+    let vbHeight = 560;
+    if (viewBoxAttr) {
+      const parts = viewBoxAttr.trim().split(/[\s,]+/).map(Number);
+      if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+        vbWidth = parts[2];
+        vbHeight = parts[3];
+      }
+    }
+
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('width', String(vbWidth));
+    clone.setAttribute('height', String(vbHeight));
+
+    const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+    styleEl.textContent = `
+      text { font-family: Arial, Helvetica, sans-serif; }
+      .font-mono { font-family: "Courier New", Consolas, monospace; }
+    `;
+    clone.insertBefore(styleEl, clone.firstChild);
+
+    const svgXml = new XMLSerializer().serializeToString(clone);
+    const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(svgBlob);
+
+    const img = new Image();
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Could not rasterize schematic SVG.'));
+    };
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(vbWidth * scale);
+      canvas.height = Math.round(vbHeight * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Could not initialize export canvas.'));
+        return;
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.scale(scale, scale);
+      ctx.drawImage(img, 0, 0, vbWidth, vbHeight);
+      resolve(canvas);
+    };
+    img.src = url;
+  });
+}
+
+export async function exportSvgAsPng(
+  svgElement: SVGSVGElement,
+  filename: string
+): Promise<ExportResult> {
+  try {
+    const canvas = await serializeSvgToCanvas(svgElement, 2);
+    const blob = await new Promise<Blob | null>((res) =>
+      canvas.toBlob((b) => res(b), 'image/png')
+    );
+    if (!blob) {
+      return { ok: false, message: 'Failed to encode PNG image.' };
+    }
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    return saveOrShareFile(bytes, filename, 'image/png', {
+      category: filename.toLowerCase().includes('graph') ? 'graph' : 'schematic',
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'PNG export failed.',
+    };
+  }
+}
+
+export async function exportSchematicAsPdf(params: {
+  svgElement: SVGSVGElement;
+  title: string;
+  subtitle?: string;
+  metadataPairs?: Array<[string, string]>;
+  rightColumnMetadata?: Array<[string, string]>;
+  filename: string;
+}): Promise<ExportResult> {
+  try {
+    const canvas = await serializeSvgToCanvas(params.svgElement, 2);
+    const imgData = canvas.toDataURL('image/png');
+
+    const orientation = canvas.width > canvas.height * 1.15 ? 'landscape' : 'portrait';
+    const doc = new jsPDF({
+      orientation,
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const margin = 12;
+    const contentW = pageW - margin * 2;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(15, 23, 42);
+    const safeTitle = toPdfSafeText(params.title);
+    const titleLines = doc.splitTextToSize(safeTitle, contentW);
+    doc.text(titleLines, margin, 15);
+    let y = 15 + titleLines.length * 5.2;
+
+    if (params.subtitle) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(71, 85, 105);
+      const safeSub = toPdfSafeText(params.subtitle);
+      const subLines = doc.splitTextToSize(safeSub, contentW);
+      doc.text(subLines, margin, y);
+      y += subLines.length * 4.2 + 2.5;
+    }
+
+    const leftPairs = params.metadataPairs || [];
+    const rightPairs = params.rightColumnMetadata || [];
+    const allPairs = [...leftPairs, ...rightPairs];
+
+    if (allPairs.length > 0) {
+      doc.setFontSize(8.5);
+      const lineH = 4.4;
+
+      // Check longest label width to ensure labels and values never crowd each other
+      doc.setFont('helvetica', 'bold');
+      const maxLabelW = Math.max(
+        ...allPairs.map(([lbl]) => doc.getTextWidth(`${toPdfSafeText(lbl)}:`))
+      );
+
+      const useTwoCols = contentW >= 180 && maxLabelW <= 42;
+      const colGap = 8;
+
+      const drawMetadataItem = (
+        item: [string, string],
+        rx: number,
+        ry: number,
+        colW: number,
+        valueOffset: number
+      ): number => {
+        const label = `${toPdfSafeText(item[0])}:`;
+        const val = toPdfSafeText(item[1] || '-');
+
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(51, 65, 85);
+        const labelLines = doc.splitTextToSize(label, valueOffset - 2);
+        doc.text(labelLines, rx, ry);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(15, 23, 42);
+        const valMaxW = Math.max(colW - valueOffset, 24);
+        const wrappedVal = doc.splitTextToSize(val, valMaxW);
+        doc.text(wrappedVal, rx + valueOffset, ry);
+
+        return Math.max(lineH, labelLines.length * lineH, wrappedVal.length * lineH);
+      };
+
+      if (rightPairs.length > 0) {
+        if (useTwoCols) {
+          const colW = (contentW - colGap) / 2;
+          const valueOffset = Math.min(maxLabelW + 3, colW * 0.55);
+
+          let leftY = y;
+          for (const item of leftPairs) {
+            leftY += drawMetadataItem(item, margin, leftY, colW, valueOffset) + 1.4;
+          }
+
+          let rightY = y;
+          for (const item of rightPairs) {
+            rightY +=
+              drawMetadataItem(item, margin + colW + colGap, rightY, colW, valueOffset) +
+              1.4;
+          }
+
+          y = Math.max(leftY, rightY) + 2;
+        } else {
+          const valueOffset = Math.min(maxLabelW + 3, contentW * 0.55);
+          for (const item of allPairs) {
+            y += drawMetadataItem(item, margin, y, contentW, valueOffset) + 1.4;
+          }
+          y += 2;
+        }
+      } else {
+        const colCount = useTwoCols ? 2 : 1;
+        const colW = (contentW - colGap * (colCount - 1)) / colCount;
+        const valueOffset = Math.min(maxLabelW + 3, colW * 0.55);
+
+        for (let i = 0; i < leftPairs.length; i += colCount) {
+          let rowHeight = lineH;
+          for (let c = 0; c < colCount; c++) {
+            const item = leftPairs[i + c];
+            if (!item) continue;
+            const rx = margin + c * (colW + colGap);
+            rowHeight = Math.max(
+              rowHeight,
+              drawMetadataItem(item, rx, y, colW, valueOffset)
+            );
+          }
+          y += rowHeight + 1.4;
+        }
+        y += 2;
+      }
+    }
+
+    doc.setDrawColor(203, 213, 225);
+    doc.line(margin, y, pageW - margin, y);
+    y += 4;
+
+    const availW = contentW;
+    const availH = pageH - y - margin;
+    const imgAspect = canvas.width / Math.max(canvas.height, 1);
+
+    let drawW = availW;
+    let drawH = drawW / imgAspect;
+    if (drawH > availH) {
+      drawH = availH;
+      drawW = drawH * imgAspect;
+    }
+
+    const drawX = margin + (availW - drawW) / 2;
+    doc.addImage(imgData, 'PNG', drawX, y, drawW, drawH);
+
+    const pdfBytes = new Uint8Array(doc.output('arraybuffer'));
+    return saveOrShareFile(pdfBytes, params.filename, 'application/pdf', {
+      category: 'schematic',
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'PDF export failed.',
+    };
+  }
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '').trim();
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+  return [203, 213, 225];
+}
+
+function drawStrataLogSection(opts: {
+  doc: jsPDF;
+  strata?: StrataLayer[];
+  unit: ReadingUnit;
+  groundLevelMaod?: number | null;
+  sectionTitle: string;
+  margin: number;
+  contentW: number;
+  footerLimit: number;
+  getY: () => number;
+  setY: (nextY: number) => void;
+  drawSectionHeading: (title: string, minContentMm?: number) => void;
+}) {
+  const {
+    doc,
+    strata,
+    unit,
+    groundLevelMaod,
+    sectionTitle,
+    margin,
+    contentW,
+    footerLimit,
+    getY,
+    setY,
+    drawSectionHeading,
+  } = opts;
+  const rows = [...(strata ?? [])].sort((a, b) => a.fromDepth - b.fromDepth);
+  if (rows.length === 0) return;
+
+  drawSectionHeading(sectionTitle, 22);
+
+  const bglHdr = unit === 'm' ? 'mBGL' : 'ftBGL';
+  const elevHdr = unit === 'm' ? 'mAOD' : 'ftAOD';
+  const hasGl =
+    groundLevelMaod !== null &&
+    groundLevelMaod !== undefined &&
+    Number.isFinite(groundLevelMaod);
+
+  const cols = hasGl
+    ? [
+        { label: 'Swatch', w: 12, align: 'left' as const },
+        { label: `From (${bglHdr})`, w: 20, align: 'right' as const },
+        { label: `To (${bglHdr})`, w: 20, align: 'right' as const },
+        { label: `Thick (${unit})`, w: 20, align: 'right' as const },
+        { label: `Elev (${elevHdr})`, w: 34, align: 'right' as const },
+        { label: 'Geological Description', w: contentW - 106, align: 'left' as const },
+      ]
+    : [
+        { label: 'Swatch', w: 12, align: 'left' as const },
+        { label: `From (${bglHdr})`, w: 22, align: 'right' as const },
+        { label: `To (${bglHdr})`, w: 22, align: 'right' as const },
+        { label: `Thick (${unit})`, w: 22, align: 'right' as const },
+        { label: 'Geological Description', w: contentW - 78, align: 'left' as const },
+      ];
+
+  const drawStrataHeader = () => {
+    let curY = getY();
+    doc.setFillColor(226, 232, 240);
+    doc.rect(margin, curY, contentW, 6.5, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(30, 41, 59);
+    let cx = margin;
+    for (const col of cols) {
+      const tx = col.align === 'right' ? cx + col.w - 1.5 : cx + 1.5;
+      doc.text(toPdfSafeText(col.label), tx, curY + 4.5, { align: col.align });
+      cx += col.w;
+    }
+    curY += 7;
+    setY(curY);
+  };
+
+  drawStrataHeader();
+
+  rows.forEach((st, idx) => {
+    const descCol = cols[cols.length - 1];
+    const safeDesc = toPdfSafeText((st.description || '').trim() || '-');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    const descLines = doc.splitTextToSize(safeDesc, descCol.w - 3);
+    const rowH = Math.max(6, descLines.length * 3.8 + 2.2);
+
+    if (getY() + rowH > footerLimit) {
+      doc.addPage('a4', 'portrait');
+      setY(14);
+      drawStrataHeader();
+    }
+
+    const rowY = getY();
+    if (idx % 2 === 1) {
+      doc.setFillColor(248, 250, 252);
+      doc.rect(margin, rowY - 0.5, contentW, rowH, 'F');
+    }
+
+    // Color swatch
+    const [r, g, b] = hexToRgb(st.color || '#CBD5E1');
+    doc.setFillColor(r, g, b);
+    doc.setDrawColor(148, 163, 184);
+    doc.rect(margin + 2.5, rowY + 1, 7, 3.6, 'FD');
+
+    const thickness = Math.max(0, st.toDepth - st.fromDepth);
+    const vals: string[] = hasGl
+      ? [
+          '',
+          st.fromDepth.toFixed(2),
+          st.toDepth.toFixed(2),
+          thickness.toFixed(2),
+          `${(groundLevelMaod! - st.fromDepth).toFixed(2)} -> ${(groundLevelMaod! - st.toDepth).toFixed(2)}`,
+        ]
+      : [
+          '',
+          st.fromDepth.toFixed(2),
+          st.toDepth.toFixed(2),
+          thickness.toFixed(2),
+        ];
+
+    let cx = margin;
+    vals.forEach((val, cIdx) => {
+      const col = cols[cIdx];
+      if (cIdx > 0) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(15, 23, 42);
+        const tx = col.align === 'right' ? cx + col.w - 1.5 : cx + 1.5;
+        doc.text(toPdfSafeText(val), tx, rowY + 3.6, { align: col.align });
+      }
+      cx += col.w;
+    });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(descLines, cx + 1.5, rowY + 3.6);
+
+    setY(rowY + rowH);
+  });
+
+  setY(getY() + 4);
+}
+
+export interface InstallationReportElevationRow {
+  point: string;
+  bgl: string;
+  maod: string;
+  fromToc: string;
+  fromBase: string;
+  spacing: string;
+  section: string;
+}
+
+export interface ExportInstallationReportParams {
+  svgElement: SVGSVGElement | null;
+  projectName: string;
+  client?: string;
+  boreholeName: string;
+  location?: string;
+  installationDate?: string;
+  unit: ReadingUnit;
+  planningModeLabel: string;
+  leftMetadata: Array<[string, string]>;
+  rightMetadata: Array<[string, string]>;
+  notes?: string;
+  strata?: StrataLayer[];
+  groundLevelMaod?: number | null;
+  elevationRows: InstallationReportElevationRow[];
+  groutSummary: GroutSummary;
+  siteDiary: SiteDiaryEntry[];
+  photos: CompressedPhoto[];
+  filename: string;
+}
+
+export async function exportInstallationReportPdf(
+  params: ExportInstallationReportParams
+): Promise<ExportResult> {
+  try {
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const margin = 12;
+    const contentW = pageW - margin * 2;
+    const footerLimit = pageH - 14;
+    let y = 14;
+
+    const addFooterToAllPages = () => {
+      const totalPages = doc.getNumberOfPages();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setDrawColor(226, 232, 240);
+        doc.line(margin, pageH - 11, pageW - margin, pageH - 11);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(
+          toPdfSafeText(
+            `Geotechnical Installation Tool | ${params.projectName} | ${params.boreholeName}`
+          ),
+          margin,
+          pageH - 7
+        );
+        doc.text(`Page ${p} of ${totalPages}`, pageW - margin, pageH - 7, {
+          align: 'right',
+        });
+      }
+    };
+
+    const ensureSpace = (neededMm: number) => {
+      if (y + neededMm > footerLimit) {
+        doc.addPage('a4', 'portrait');
+        y = 14;
+      }
+    };
+
+    const drawSectionHeading = (title: string, minContentMm = 18) => {
+      ensureSpace(12 + minContentMm);
+      doc.setFillColor(241, 245, 249);
+      doc.rect(margin, y, contentW, 7, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(15, 23, 42);
+      doc.text(toPdfSafeText(title), margin + 2.5, y + 4.9);
+      y += 9.5;
+    };
+
+    // Header Banner
+    doc.setFillColor(15, 23, 42);
+    doc.rect(margin, y, contentW, 16, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13.5);
+    doc.setTextColor(255, 255, 255);
+    doc.text(
+      toPdfSafeText(`MagEx Borehole Installation Report - ${params.boreholeName}`),
+      margin + 4,
+      y + 6.5
+    );
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(203, 213, 225);
+    const subParts = [
+      `Project: ${params.projectName}`,
+      params.client ? `Client: ${params.client}` : '',
+      params.location ? `Location: ${params.location}` : '',
+      `Generated: ${formatDateTimeShort(new Date().toISOString())}`,
+    ].filter(Boolean);
+    doc.text(toPdfSafeText(subParts.join(' | ')), margin + 4, y + 12.2);
+    y += 20;
+
+    // 1. Borehole Geometry & Coordinates
+    drawSectionHeading('1. Borehole Details & Coordinates');
+    const leftPairs = params.leftMetadata;
+    const rightPairs = params.rightMetadata;
+    const colGap = 6;
+    const colW = (contentW - colGap) / 2;
+
+    const drawPairList = (
+      items: Array<[string, string]>,
+      rx: number,
+      startY: number
+    ): number => {
+      let curY = startY;
+      doc.setFontSize(8.5);
+      for (const [k, v] of items) {
+        const lbl = `${toPdfSafeText(k)}:`;
+        const val = toPdfSafeText(v || '-');
+        const labelOffset = 34;
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(71, 85, 105);
+        const lLines = doc.splitTextToSize(lbl, labelOffset - 2);
+        doc.text(lLines, rx, curY);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(15, 23, 42);
+        const vLines = doc.splitTextToSize(val, Math.max(colW - labelOffset, 20));
+        doc.text(vLines, rx + labelOffset, curY);
+
+        curY += Math.max(lLines.length, vLines.length) * 4.2 + 1.2;
+      }
+      return curY;
+    };
+
+    const yL = drawPairList(leftPairs, margin, y);
+    const yR = drawPairList(rightPairs, margin + colW + colGap, y);
+    y = Math.max(yL, yR) + 1.5;
+
+    if (params.installationDate || params.planningModeLabel) {
+      doc.setFontSize(8.5);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(51, 65, 85);
+      const line = [
+        params.installationDate
+          ? `Installation Date: ${formatDateTimeShort(params.installationDate)}`
+          : '',
+        `Mode: ${params.planningModeLabel}`,
+      ]
+        .filter(Boolean)
+        .join(' | ');
+      doc.text(toPdfSafeText(line), margin, y);
+      y += 5;
+    }
+
+    if (params.notes?.trim()) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text('Installation Notes:', margin, y);
+      y += 4;
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(15, 23, 42);
+      const nLines = doc.splitTextToSize(toPdfSafeText(params.notes), contentW);
+      doc.text(nLines, margin, y);
+      y += nLines.length * 4 + 2;
+    }
+
+    y += 2;
+
+    // 1B. Geological Strata Log
+    drawStrataLogSection({
+      doc,
+      strata: params.strata,
+      unit: params.unit,
+      groundLevelMaod: params.groundLevelMaod,
+      sectionTitle: `1B. Geological Strata Log (${params.unit})`,
+      margin,
+      contentW,
+      footerLimit,
+      getY: () => y,
+      setY: (nextY) => {
+        y = nextY;
+      },
+      drawSectionHeading,
+    });
+
+    // 2. Calculated Elevations Table
+    drawSectionHeading(
+      `2. Calculated Elevations & Casing Sections (${params.unit}, Bottom-Up)`,
+      20
+    );
+    const bglHdr = params.unit === 'm' ? 'mBGL' : 'ftBGL';
+    const maodHdr = params.unit === 'm' ? 'mAOD' : 'ftAOD';
+    const elevCols = [
+      { label: 'Point', w: 40, align: 'left' as const },
+      { label: bglHdr, w: 22, align: 'right' as const },
+      { label: maodHdr, w: 24, align: 'right' as const },
+      { label: 'From TOC', w: 24, align: 'right' as const },
+      { label: 'From Base', w: 24, align: 'right' as const },
+      { label: 'Spacing', w: 34, align: 'right' as const },
+      { label: 'Sec.', w: 18, align: 'right' as const },
+    ];
+
+    const drawElevHeader = () => {
+      doc.setFillColor(226, 232, 240);
+      doc.rect(margin, y, contentW, 6.5, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(30, 41, 59);
+      let cx = margin;
+      for (const col of elevCols) {
+        const tx = col.align === 'right' ? cx + col.w - 1.5 : cx + 1.5;
+        doc.text(toPdfSafeText(col.label), tx, y + 4.5, { align: col.align });
+        cx += col.w;
+      }
+      y += 7;
+    };
+
+    drawElevHeader();
+    doc.setFontSize(8);
+    params.elevationRows.forEach((row, idx) => {
+      if (y + 6 > footerLimit) {
+        doc.addPage('a4', 'portrait');
+        y = 14;
+        drawElevHeader();
+      }
+      if (idx % 2 === 1) {
+        doc.setFillColor(248, 250, 252);
+        doc.rect(margin, y - 0.5, contentW, 5.5, 'F');
+      }
+      const vals = [
+        row.point,
+        row.bgl,
+        row.maod,
+        row.fromToc,
+        row.fromBase,
+        row.spacing,
+        row.section,
+      ];
+      let cx = margin;
+      vals.forEach((val, cIdx) => {
+        const col = elevCols[cIdx];
+        doc.setFont('helvetica', cIdx === 0 ? 'bold' : 'normal');
+        doc.setTextColor(15, 23, 42);
+        const tx = col.align === 'right' ? cx + col.w - 1.5 : cx + 1.5;
+        doc.text(toPdfSafeText(val), tx, y + 3.6, { align: col.align });
+        cx += col.w;
+      });
+      y += 5.5;
+    });
+    y += 4;
+
+    // 3. Grout Mix Design & Actual Materials Used
+    const gs = params.groutSummary;
+    const se = gs.startEstimate;
+    // Reserve space for heading + mix design + Start Estimate vs Actual materials table so heading never splits from its body
+    drawSectionHeading('3. Grout Mix Design & Materials Consumed', 78);
+
+    const groutDesignLeft: Array<[string, string]> = [
+      [
+        'Borehole / Casing Dia',
+        `${se.boreholeDiameterMm ?? '-'} mm / ${
+          se.casingOuterDiameterMm ?? '-'
+        } mm`,
+      ],
+      [
+        'Grouted Depth',
+        se.openPocketLengthM > 0.005
+          ? `${se.groutedLengthM.toFixed(2)} m (${se.casedLengthM.toFixed(2)} m cased + ${se.openPocketLengthM.toFixed(2)} m open)`
+          : `${se.groutedLengthM.toFixed(2)} m`,
+      ],
+      [
+        'Start Vol (Neat / +Waste)',
+        `${se.neatVolumeL.toFixed(1)} L / ${se.designVolumeL.toFixed(1)} L (+${
+          se.wastagePercent
+        }%)`,
+      ],
+      [
+        'Start Ratio (W : C : B)',
+        `${se.waterRatio} : ${se.cementRatio} : ${se.bentoniteRatio} (by wt)`,
+      ],
+    ];
+
+    const groutDesignRight: Array<[string, string]> = [
+      [
+        'Bag Weights (Cem / Bent)',
+        `${se.cementBagWeightKg} kg / ${se.bentoniteBagWeightKg} kg`,
+      ],
+      [
+        'Start Batch Recipe',
+        `${se.cementBagsPerMix} bag(s) cem (${se.cementPerMixKg} kg) + ${se.bentonitePerMixKg} kg bent + ${se.waterPerMixL} L water`,
+      ],
+      [
+        'Start Yield / Density',
+        `${se.yieldPerMixL.toFixed(1)} L / mix (${se.slurryDensityKgPerL.toFixed(3)} kg/L)`,
+      ],
+    ];
+
+    const gyL = drawPairList(groutDesignLeft, margin, y);
+    const gyR = drawPairList(groutDesignRight, margin + colW + colGap, y);
+    y = Math.max(gyL, gyR) + 2;
+
+    if (
+      gs.hasLockedStartEstimate &&
+      (Math.abs(se.designVolumeL - gs.designVolumeL) > 0.5 ||
+        Math.abs(se.estimatedCementKg - gs.estimatedCementKg) > 0.5 ||
+        Math.abs(se.yieldPerMixL - gs.yieldPerMixL) > 0.1)
+    ) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(7.4);
+      doc.setTextColor(71, 85, 105);
+      const noteLine = toPdfSafeText(
+        `Comparison uses the locked Start Estimate (${se.waterRatio}:${se.cementRatio}:${se.bentoniteRatio}, ${se.designVolumeL.toFixed(1)} L); active calculator batch (${gs.yieldPerMixL.toFixed(1)} L/mix) differs.`
+      );
+      const lines = doc.splitTextToSize(noteLine, contentW);
+      doc.text(lines, margin, y + 2.5);
+      y += lines.length * 3.5 + 1.5;
+    }
+
+    // Start Estimate vs Actual Materials Comparison Table (including total kg for cement, bentonite & water)
+    {
+      const gCols = [
+        { label: 'Material / Metric', w: 40, align: 'left' as const },
+        { label: 'Start Estimate (Design)', w: 52, align: 'left' as const },
+        { label: 'Actual Used (Diary)', w: 54, align: 'left' as const },
+        { label: 'Diff (Actual - Start)', w: contentW - 146, align: 'left' as const },
+      ];
+      const drawGroutCompHeader = () => {
+        doc.setFillColor(226, 232, 240);
+        doc.rect(margin, y, contentW, 6.2, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.8);
+        doc.setTextColor(30, 41, 59);
+        let cx = margin;
+        for (const col of gCols) {
+          doc.text(toPdfSafeText(col.label), cx + 1.5, y + 4.3);
+          cx += col.w;
+        }
+        y += 6.5;
+      };
+
+      const diffMix = gs.totalMixesDone - se.estimatedMixesExact;
+      const diffVolDesign = gs.totalGroutPumpedL - se.designVolumeL;
+      const diffCemKg = gs.totalCementKg - se.estimatedCementKg;
+      const diffBentKg = gs.totalBentoniteKg - se.estimatedBentoniteKg;
+      const diffWaterL = gs.totalWaterL - se.estimatedWaterL;
+      const fmtSigned = (n: number, dec = 1) => `${n >= 0 ? '+' : ''}${n.toFixed(dec)}`;
+
+      const compRows: Array<[string, string, string, string]> = [
+        [
+          'Batches / Mixes',
+          `${se.estimatedMixesExact.toFixed(1)} exact (${se.estimatedMixesCeil} whole)`,
+          `${gs.totalMixesDone} mix${gs.totalMixesDone === 1 ? '' : 'es'}`,
+          `${fmtSigned(diffMix, 1)} mixes`,
+        ],
+        [
+          'Grout Volume',
+          `${se.designVolumeL.toFixed(1)} L (Neat: ${se.neatVolumeL.toFixed(1)} L)`,
+          `${gs.totalGroutPumpedL.toFixed(1)} L`,
+          `${fmtSigned(diffVolDesign, 1)} L vs design (${fmtSigned(gs.volumeDiffVsNeatL, 1)} L vs neat)`,
+        ],
+        [
+          'Cement (kg / bags)',
+          `${se.estimatedCementKg.toFixed(1)} kg (${se.estimatedCementBagsExact.toFixed(1)} / ${se.estimatedCementBagsCeil} whole)`,
+          `${gs.totalCementKg.toFixed(1)} kg (${gs.totalCementBagsExact.toFixed(2)} / ${gs.totalCementBagsCeil} whole)`,
+          `${fmtSigned(diffCemKg, 1)} kg`,
+        ],
+        [
+          'Bentonite (kg / bags)',
+          `${se.estimatedBentoniteKg.toFixed(1)} kg (${se.estimatedBentoniteBagsExact.toFixed(1)} / ${se.estimatedBentoniteBagsCeil} whole)`,
+          `${gs.totalBentoniteKg.toFixed(1)} kg (${gs.totalBentoniteBagsExact.toFixed(2)} / ${gs.totalBentoniteBagsCeil} whole)`,
+          `${fmtSigned(diffBentKg, 1)} kg`,
+        ],
+        [
+          'Water (L / kg)',
+          `${se.estimatedWaterL.toFixed(1)} L (${se.estimatedWaterL.toFixed(1)} kg)`,
+          `${gs.totalWaterL.toFixed(1)} L (${gs.totalWaterL.toFixed(1)} kg)`,
+          `${fmtSigned(diffWaterL, 1)} L (${fmtSigned(diffWaterL, 1)} kg)`,
+        ],
+      ];
+
+      drawGroutCompHeader();
+      doc.setFontSize(7.8);
+      compRows.forEach((rowVals, idx) => {
+        const wrappedCells = rowVals.map((val, cIdx) =>
+          doc.splitTextToSize(toPdfSafeText(val), gCols[cIdx].w - 3)
+        );
+        const maxLines = Math.max(...wrappedCells.map((l) => l.length), 1);
+        const rowH = maxLines * 3.8 + 2.2;
+        if (y + rowH > footerLimit) {
+          doc.addPage('a4', 'portrait');
+          y = 14;
+          drawGroutCompHeader();
+        }
+        if (idx % 2 === 1) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(margin, y - 0.5, contentW, rowH, 'F');
+        }
+        let cx = margin;
+        wrappedCells.forEach((lines, cIdx) => {
+          doc.setFont('helvetica', cIdx === 0 ? 'bold' : 'normal');
+          doc.setTextColor(15, 23, 42);
+          doc.text(lines, cx + 1.5, y + 3.4);
+          cx += gCols[cIdx].w;
+        });
+        y += rowH;
+      });
+      y += 3.5;
+    }
+
+    // 4. Site Diary Log & Casings Used
+    drawSectionHeading(
+      gs.casingUsageTotals.length > 0
+        ? `4. Site Diary Log & Casings Used (${params.siteDiary.length} entries)`
+        : `4. Site Diary Log (${params.siteDiary.length} entries)`,
+      params.siteDiary.length > 0 ? 22 : 10
+    );
+
+    if (gs.casingUsageTotals.length > 0) {
+      const cCols = [
+        { label: 'Casing Dimension', w: 94, align: 'left' as const },
+        { label: 'Sections Used', w: 42, align: 'right' as const },
+        { label: `Total Length (${params.unit})`, w: contentW - 136, align: 'right' as const },
+      ];
+      ensureSpace(14 + gs.casingUsageTotals.length * 6);
+      doc.setFillColor(224, 231, 255);
+      doc.rect(margin, y, contentW, 6.2, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.8);
+      doc.setTextColor(30, 27, 75);
+      let cx = margin;
+      for (const col of cCols) {
+        const tx = col.align === 'right' ? cx + col.w - 2 : cx + 2;
+        doc.text(toPdfSafeText(col.label), tx, y + 4.3, { align: col.align });
+        cx += col.w;
+      }
+      y += 6.5;
+
+      doc.setFontSize(7.8);
+      gs.casingUsageTotals.forEach((ct, idx) => {
+        if (idx % 2 === 1) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(margin, y - 0.5, contentW, 5.5, 'F');
+        }
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(15, 23, 42);
+        doc.text(toPdfSafeText(ct.dimension), margin + 2, y + 3.5);
+        doc.text(String(ct.totalSections), margin + cCols[0].w + cCols[1].w - 2, y + 3.5, {
+          align: 'right',
+        });
+        doc.text(
+          `${ct.totalLength.toFixed(2)} ${params.unit}`,
+          margin + contentW - 2,
+          y + 3.5,
+          { align: 'right' }
+        );
+        y += 5.5;
+      });
+
+      // Total row
+      doc.setFillColor(238, 242, 255);
+      doc.rect(margin, y - 0.5, contentW, 5.8, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(30, 27, 75);
+      doc.text('Total Casings Used', margin + 2, y + 3.7);
+      doc.text(
+        String(gs.totalCasingSections),
+        margin + cCols[0].w + cCols[1].w - 2,
+        y + 3.7,
+        { align: 'right' }
+      );
+      doc.text(
+        `${gs.totalCasingLength.toFixed(2)} ${params.unit}`,
+        margin + contentW - 2,
+        y + 3.7,
+        { align: 'right' }
+      );
+      y += 8.5;
+    }
+
+    if (params.siteDiary.length === 0) {
+      ensureSpace(8);
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text('No site diary entries recorded for this installation.', margin, y + 3);
+      y += 9;
+    } else {
+      const diaryCols = [
+        { label: 'Date & Time', w: 34, align: 'left' as const },
+        { label: 'By', w: 24, align: 'left' as const },
+        { label: 'Stage', w: 28, align: 'left' as const },
+        { label: 'Mixes', w: 16, align: 'right' as const },
+        { label: 'Field Notes, Casings & Materials', w: contentW - 102, align: 'left' as const },
+      ];
+
+      const drawDiaryHeader = () => {
+        doc.setFillColor(226, 232, 240);
+        doc.rect(margin, y, contentW, 6.5, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        doc.setTextColor(30, 41, 59);
+        let cx = margin;
+        for (const col of diaryCols) {
+          const tx = col.align === 'right' ? cx + col.w - 1.5 : cx + 1.5;
+          doc.text(col.label, tx, y + 4.5, { align: col.align });
+          cx += col.w;
+        }
+        y += 7;
+      };
+
+      drawDiaryHeader();
+      doc.setFontSize(8);
+      const sortedDiary = [...params.siteDiary].sort(
+        (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+      );
+
+      sortedDiary.forEach((entry, idx) => {
+        const dtStr = toPdfSafeText(formatDateTimeShort(entry.timestamp));
+        const byStr = toPdfSafeText(entry.author || '-');
+        const stgStr = toPdfSafeText(entry.stage || '-');
+        const mixStr = String(entry.mixesCount ?? 0);
+        let rawNote = entry.notes || '-';
+        const resolvedMat = resolveDiaryEntryMaterials(entry, {
+          waterL: gs.waterPerMixL,
+          cementKg: gs.cementPerMixKg,
+          bentoniteKg: gs.bentonitePerMixKg,
+          volumeL: gs.yieldPerMixL,
+        });
+        const hasEntryMaterials =
+          entry.mixesCount > 0 ||
+          resolvedMat.volumeL > 0 ||
+          resolvedMat.cementKg > 0 ||
+          resolvedMat.bentoniteKg > 0 ||
+          resolvedMat.waterL > 0;
+        if (hasEntryMaterials && !/kg\s*cem(?:ent)?/i.test(rawNote)) {
+          const bVol = resolvedMat.volumeL.toFixed(1);
+          const bCem = resolvedMat.cementKg.toFixed(1);
+          const bBent = resolvedMat.bentoniteKg.toFixed(2);
+          const bWat = resolvedMat.waterL.toFixed(1);
+          rawNote = `${rawNote} [${bVol} L: ${bCem} kg cem, ${bBent} kg bent, ${bWat} L water]`;
+        }
+        if (entry.casingUsage && !/casing used:/i.test(rawNote) && !/\[casing:/i.test(rawNote)) {
+          const cu = entry.casingUsage;
+          const parts = [
+            cu.dimension || 'Casing',
+            cu.sectionsCount !== null ? `${cu.sectionsCount} sec` : '',
+            cu.sectionLength !== null ? `x ${cu.sectionLength.toFixed(2)} ${params.unit}` : '',
+            cu.sectionsCount !== null && cu.sectionLength !== null
+              ? `= ${(cu.sectionsCount * cu.sectionLength).toFixed(2)} ${params.unit}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          rawNote = `${rawNote} [Casing: ${parts}]`;
+        }
+        const noteStr = toPdfSafeText(rawNote);
+
+        const noteLines = doc.splitTextToSize(noteStr, diaryCols[4].w - 3);
+        const dtLines = doc.splitTextToSize(dtStr, diaryCols[0].w - 2);
+        const byLines = doc.splitTextToSize(byStr, diaryCols[1].w - 2);
+        const stgLines = doc.splitTextToSize(stgStr, diaryCols[2].w - 2);
+        const rowLines = Math.max(
+          noteLines.length,
+          dtLines.length,
+          byLines.length,
+          stgLines.length,
+          1
+        );
+        const rowH = rowLines * 4 + 2.5;
+
+        if (y + rowH > footerLimit) {
+          doc.addPage('a4', 'portrait');
+          y = 14;
+          drawDiaryHeader();
+        }
+
+        if (idx % 2 === 1) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(margin, y - 0.5, contentW, rowH, 'F');
+        }
+
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(15, 23, 42);
+        let cx = margin;
+        doc.text(dtLines, cx + 1.5, y + 3.5);
+        cx += diaryCols[0].w;
+        doc.text(byLines, cx + 1.5, y + 3.5);
+        cx += diaryCols[1].w;
+        doc.text(stgLines, cx + 1.5, y + 3.5);
+        cx += diaryCols[2].w;
+        doc.setFont('helvetica', 'bold');
+        doc.text(mixStr, cx + diaryCols[3].w - 1.5, y + 3.5, { align: 'right' });
+        cx += diaryCols[3].w;
+        doc.setFont('helvetica', 'normal');
+        doc.text(noteLines, cx + 1.5, y + 3.5);
+
+        y += rowH;
+      });
+    }
+
+    // 5. Schematic Page
+    if (params.svgElement) {
+      const canvas = await serializeSvgToCanvas(params.svgElement, 2);
+      const imgData = canvas.toDataURL('image/png');
+      doc.addPage('a4', 'portrait');
+      y = 14;
+      drawSectionHeading('5. Installation & Casing Section Schematic');
+      const availW = contentW;
+      const availH = footerLimit - y - 2;
+      const aspect = canvas.width / Math.max(canvas.height, 1);
+      let drawW = availW;
+      let drawH = drawW / aspect;
+      if (drawH > availH) {
+        drawH = availH;
+        drawW = drawH * aspect;
+      }
+      const drawX = margin + (availW - drawW) / 2;
+      doc.addImage(imgData, 'PNG', drawX, y, drawW, drawH);
+    }
+
+    // 6. Site Photos Pages
+    if (params.photos.length > 0) {
+      doc.addPage('a4', 'portrait');
+      y = 14;
+      drawSectionHeading(`6. Installation Site Photos (${params.photos.length})`);
+      const cardGap = 6;
+      const cardW = (contentW - cardGap) / 2;
+      const imgH = 58;
+      const cardH = imgH + 14;
+
+      for (let i = 0; i < params.photos.length; i += 2) {
+        if (y + cardH > footerLimit) {
+          doc.addPage('a4', 'portrait');
+          y = 14;
+        }
+        for (let c = 0; c < 2; c++) {
+          const ph = params.photos[i + c];
+          if (!ph) continue;
+          const cx = margin + c * (cardW + cardGap);
+          doc.setDrawColor(203, 213, 225);
+          doc.rect(cx, y, cardW, cardH);
+
+          const imgFmt = ph.dataUrl.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+          try {
+            doc.addImage(ph.dataUrl, imgFmt, cx + 2, y + 2, cardW - 4, imgH);
+          } catch {
+            // Skip unreadable image format safely
+          }
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8);
+          doc.setTextColor(15, 23, 42);
+          const cap = toPdfSafeText(ph.caption || `Photo #${i + c + 1}`);
+          doc.text(cap.slice(0, 48), cx + 2.5, y + imgH + 6.5);
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(7);
+          doc.setTextColor(100, 116, 139);
+          doc.text(
+            toPdfSafeText(formatDateTimeShort(ph.takenAt)),
+            cx + 2.5,
+            y + imgH + 10.8
+          );
+        }
+        y += cardH + 5;
+      }
+    }
+
+    addFooterToAllPages();
+    const pdfBytes = new Uint8Array(doc.output('arraybuffer'));
+    return saveOrShareFile(pdfBytes, params.filename, 'application/pdf', {
+      category: 'magex_report',
+      projectName: params.projectName,
+      boreholeName: params.boreholeName,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Installation Report PDF export failed.',
+    };
+  }
+}
+
+export interface VwpReportElevationRow {
+  point: string;
+  bgl: string;
+  maod: string;
+  fromToc: string;
+  fromBase: string;
+  spacing: string;
+}
+
+export interface VwpReportSensorRow {
+  label: string;
+  installationTypeLabel?: string;
+  tipDepth: string;
+  filterSandRange?: string;
+  bentoniteAboveRange?: string;
+  bentoniteBelowRange?: string;
+  serialNumber: string;
+  model: string;
+  kFactorKpa: string;
+  kFactorMh2o: string;
+  certZeroDigits?: string;
+  airVsCertDiff?: string;
+  airReading: string;
+  bucketReading: string;
+  installedReading: string;
+  refBaseLabel: string;
+  headMh2o: string;
+  equivKpa: string;
+  nodeSerial: string;
+  gatewaySerial: string;
+  notes?: string;
+}
+
+export interface ExportVwpReportParams {
+  svgElement: SVGSVGElement | null;
+  projectName: string;
+  client?: string;
+  boreholeName: string;
+  location?: string;
+  installationDate?: string;
+  unit: ReadingUnit;
+  leftMetadata: Array<[string, string]>;
+  rightMetadata: Array<[string, string]>;
+  notes?: string;
+  strata?: StrataLayer[];
+  groundLevelMaod?: number | null;
+  elevationRows?: VwpReportElevationRow[];
+  sensorRows: VwpReportSensorRow[];
+  groutSummary: GroutSummary;
+  siteDiary: SiteDiaryEntry[];
+  photos: CompressedPhoto[];
+  filename: string;
+}
+
+export async function exportVwpInstallationReportPdf(
+  params: ExportVwpReportParams
+): Promise<ExportResult> {
+  try {
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const margin = 12;
+    const contentW = pageW - margin * 2;
+    const footerLimit = pageH - 14;
+    let y = 14;
+
+    const addFooterToAllPages = () => {
+      const totalPages = doc.getNumberOfPages();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setDrawColor(226, 232, 240);
+        doc.line(margin, pageH - 11, pageW - margin, pageH - 11);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(
+          toPdfSafeText(
+            `Geotechnical Installation Tool | VWP Installation | ${params.projectName} | ${params.boreholeName}`
+          ),
+          margin,
+          pageH - 7
+        );
+        doc.text(`Page ${p} of ${totalPages}`, pageW - margin, pageH - 7, {
+          align: 'right',
+        });
+      }
+    };
+
+    const ensureSpace = (neededMm: number) => {
+      if (y + neededMm > footerLimit) {
+        doc.addPage('a4', 'portrait');
+        y = 14;
+      }
+    };
+
+    const drawSectionHeading = (title: string, minContentMm = 18) => {
+      ensureSpace(12 + minContentMm);
+      doc.setFillColor(241, 245, 249);
+      doc.rect(margin, y, contentW, 7, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(15, 23, 42);
+      doc.text(toPdfSafeText(title), margin + 2.5, y + 4.9);
+      y += 9.5;
+    };
+
+    // Header Banner
+    doc.setFillColor(15, 23, 42);
+    doc.rect(margin, y, contentW, 16, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13.5);
+    doc.setTextColor(255, 255, 255);
+    doc.text(
+      toPdfSafeText(`VWP Borehole Installation Report - ${params.boreholeName}`),
+      margin + 4,
+      y + 6.5
+    );
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(203, 213, 225);
+    const subParts = [
+      `Project: ${params.projectName}`,
+      params.client ? `Client: ${params.client}` : '',
+      params.location ? `Location: ${params.location}` : '',
+      `Generated: ${formatDateTimeShort(new Date().toISOString())}`,
+    ].filter(Boolean);
+    doc.text(toPdfSafeText(subParts.join(' | ')), margin + 4, y + 12.2);
+    y += 20;
+
+    // 1. Borehole Details & Coordinates
+    drawSectionHeading('1. Borehole Details & Coordinates');
+    const colGap = 6;
+    const colW = (contentW - colGap) / 2;
+
+    const drawPairList = (
+      items: Array<[string, string]>,
+      rx: number,
+      startY: number
+    ): number => {
+      let curY = startY;
+      doc.setFontSize(8.5);
+      for (const [k, v] of items) {
+        const lbl = `${toPdfSafeText(k)}:`;
+        const val = toPdfSafeText(v || '-');
+        const labelOffset = 36;
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(71, 85, 105);
+        const lLines = doc.splitTextToSize(lbl, labelOffset - 2);
+        doc.text(lLines, rx, curY);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(15, 23, 42);
+        const vLines = doc.splitTextToSize(val, Math.max(colW - labelOffset, 20));
+        doc.text(vLines, rx + labelOffset, curY);
+
+        curY += Math.max(lLines.length, vLines.length) * 4.2 + 1.2;
+      }
+      return curY;
+    };
+
+    const yL = drawPairList(params.leftMetadata, margin, y);
+    const yR = drawPairList(params.rightMetadata, margin + colW + colGap, y);
+    y = Math.max(yL, yR) + 1.5;
+
+    if (params.installationDate) {
+      doc.setFontSize(8.5);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(51, 65, 85);
+      doc.text(
+        toPdfSafeText(
+          `Installation Date: ${formatDateTimeShort(params.installationDate)}`
+        ),
+        margin,
+        y
+      );
+      y += 5;
+    }
+
+    if (params.notes?.trim()) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text('Installation Notes:', margin, y);
+      y += 4;
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(15, 23, 42);
+      const nLines = doc.splitTextToSize(toPdfSafeText(params.notes), contentW);
+      doc.text(nLines, margin, y);
+      y += nLines.length * 4 + 2;
+    }
+    y += 2;
+
+    // 1B. Piezometer Elevations & Bottom-Up Spacings Table
+    if (params.elevationRows && params.elevationRows.length > 0) {
+      drawSectionHeading(
+        `1B. Piezometer Elevations & Spacings (${params.unit}, Bottom-Up)`,
+        20
+      );
+      const bglHdr = params.unit === 'm' ? 'mBGL' : 'ftBGL';
+      const maodHdr = params.unit === 'm' ? 'mAOD' : 'ftAOD';
+      const elevCols = [
+        { label: 'Point', w: 44, align: 'left' as const },
+        { label: bglHdr, w: 24, align: 'right' as const },
+        { label: maodHdr, w: 26, align: 'right' as const },
+        { label: 'From TOC', w: 26, align: 'right' as const },
+        { label: 'From Base', w: 26, align: 'right' as const },
+        { label: 'Spacing', w: 40, align: 'right' as const },
+      ];
+
+      const drawVwpElevHeader = () => {
+        doc.setFillColor(226, 232, 240);
+        doc.rect(margin, y, contentW, 6.5, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        doc.setTextColor(30, 41, 59);
+        let cx = margin;
+        for (const col of elevCols) {
+          const tx = col.align === 'right' ? cx + col.w - 1.5 : cx + 1.5;
+          doc.text(toPdfSafeText(col.label), tx, y + 4.5, { align: col.align });
+          cx += col.w;
+        }
+        y += 7;
+      };
+
+      drawVwpElevHeader();
+      doc.setFontSize(8);
+      params.elevationRows.forEach((row, idx) => {
+        if (y + 6 > footerLimit) {
+          doc.addPage('a4', 'portrait');
+          y = 14;
+          drawVwpElevHeader();
+        }
+        if (idx % 2 === 1) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(margin, y - 0.5, contentW, 5.5, 'F');
+        }
+        const vals = [
+          row.point,
+          row.bgl,
+          row.maod,
+          row.fromToc,
+          row.fromBase,
+          row.spacing,
+        ];
+        let cx = margin;
+        vals.forEach((val, cIdx) => {
+          const col = elevCols[cIdx];
+          doc.setFont('helvetica', cIdx === 0 ? 'bold' : 'normal');
+          doc.setTextColor(15, 23, 42);
+          const tx = col.align === 'right' ? cx + col.w - 1.5 : cx + 1.5;
+          doc.text(toPdfSafeText(val), tx, y + 3.6, { align: col.align });
+          cx += col.w;
+        });
+        y += 5.5;
+      });
+      y += 4;
+    }
+
+    // 1C. Geological Strata Log
+    drawStrataLogSection({
+      doc,
+      strata: params.strata,
+      unit: params.unit,
+      groundLevelMaod: params.groundLevelMaod,
+      sectionTitle: `1C. Geological Strata Log (${params.unit})`,
+      margin,
+      contentW,
+      footerLimit,
+      getY: () => y,
+      setY: (nextY) => {
+        y = nextY;
+      },
+      drawSectionHeading,
+    });
+
+    // 2. VWP Calibration, Telemetry & Readings
+    drawSectionHeading(
+      `2. Vibrating Wire Piezometers (${params.sensorRows.length})`,
+      params.sensorRows.length > 0 ? 48 : 10
+    );
+    if (params.sensorRows.length === 0) {
+      ensureSpace(8);
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text('No piezometers configured for this borehole.', margin, y + 3);
+      y += 9;
+    } else {
+      for (const s of params.sensorRows) {
+        const hasExtraZones = Boolean(
+          s.filterSandRange || s.bentoniteAboveRange || s.bentoniteBelowRange
+        );
+        ensureSpace(hasExtraZones ? 58 : 48);
+        doc.setDrawColor(203, 213, 225);
+        doc.setFillColor(248, 250, 252);
+        doc.rect(margin, y, contentW, 7, 'FD');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9);
+        doc.setTextColor(15, 23, 42);
+        const typeTag = s.installationTypeLabel ? ` | ${s.installationTypeLabel}` : '';
+        doc.text(
+          toPdfSafeText(
+            `${s.label}${typeTag} | Tip Depth: ${s.tipDepth} | S/N: ${s.serialNumber}`
+          ),
+          margin + 2.5,
+          y + 4.8
+        );
+        y += 9.5;
+
+        const leftSensorPairs: Array<[string, string]> = [
+          ['Install Type', s.installationTypeLabel || 'Fully Grouted'],
+          ['Model / Type', s.model || '-'],
+          ['K (kPa/digit)', s.kFactorKpa || '-'],
+          ['Linear (mH2O/dig)', s.kFactorMh2o || '-'],
+          ['Cert Zero (0 PSI/kPa)', s.certZeroDigits || '-'],
+          ['Node S/N', s.nodeSerial || '-'],
+          ['Gateway S/N', s.gatewaySerial || '-'],
+        ];
+        const rightSensorPairs: Array<[string, string]> = [
+          ...(s.filterSandRange
+            ? [['Filter Sand', s.filterSandRange] as [string, string]]
+            : []),
+          ...(s.bentoniteAboveRange
+            ? [['Bentonite (Above)', s.bentoniteAboveRange] as [string, string]]
+            : []),
+          ...(s.bentoniteBelowRange
+            ? [['Bentonite (Below)', s.bentoniteBelowRange] as [string, string]]
+            : []),
+          [
+            'Air Base',
+            s.airVsCertDiff
+              ? `${s.airReading || '-'} (${s.airVsCertDiff})`
+              : s.airReading || '-',
+          ],
+          ['Bucket Base', s.bucketReading || '-'],
+          ['Installed Reading', s.installedReading || '-'],
+          [`Calc Head (${s.refBaseLabel})`, s.headMh2o || '-'],
+          ['Equiv. Pressure', s.equivKpa || '-'],
+        ];
+        const syL = drawPairList(leftSensorPairs, margin + 2, y);
+        const syR = drawPairList(rightSensorPairs, margin + colW + colGap, y);
+        y = Math.max(syL, syR) + 1;
+
+        if (s.notes?.trim()) {
+          doc.setFont('helvetica', 'italic');
+          doc.setFontSize(8);
+          doc.setTextColor(71, 85, 105);
+          const snLines = doc.splitTextToSize(toPdfSafeText(`Notes: ${s.notes}`), contentW - 4);
+          doc.text(snLines, margin + 2, y);
+          y += snLines.length * 3.8 + 1.5;
+        }
+        y += 2;
+      }
+    }
+
+    // 3. Grout Mix Design & Actual Materials Used
+    const gs = params.groutSummary;
+    const se = gs.startEstimate;
+    drawSectionHeading('3. Grout Mix Design & Materials Consumed', 78);
+
+    const groutDesignLeft: Array<[string, string]> = [
+      [
+        'Borehole / Tremie Dia',
+        `${se.boreholeDiameterMm ?? '-'} mm / ${
+          se.casingOuterDiameterMm ?? '-'
+        } mm`,
+      ],
+      [
+        'Grouted Depth',
+        se.openPocketLengthM > 0.005
+          ? `${se.groutedLengthM.toFixed(2)} m (${se.casedLengthM.toFixed(2)} m cased + ${se.openPocketLengthM.toFixed(2)} m open)`
+          : `${se.groutedLengthM.toFixed(2)} m`,
+      ],
+      [
+        'Start Vol (Neat / +Waste)',
+        `${se.neatVolumeL.toFixed(1)} L / ${se.designVolumeL.toFixed(1)} L (+${
+          se.wastagePercent
+        }%)`,
+      ],
+      [
+        'Start Ratio (W : C : B)',
+        `${se.waterRatio} : ${se.cementRatio} : ${se.bentoniteRatio} (by wt)`,
+      ],
+    ];
+
+    const groutDesignRight: Array<[string, string]> = [
+      [
+        'Bag Weights (Cem / Bent)',
+        `${se.cementBagWeightKg} kg / ${se.bentoniteBagWeightKg} kg`,
+      ],
+      [
+        'Start Batch Recipe',
+        `${se.cementBagsPerMix} bag(s) cem (${se.cementPerMixKg} kg) + ${se.bentonitePerMixKg} kg bent + ${se.waterPerMixL} L water`,
+      ],
+      [
+        'Start Yield / Density',
+        `${se.yieldPerMixL.toFixed(1)} L / mix (${se.slurryDensityKgPerL.toFixed(3)} kg/L)`,
+      ],
+    ];
+
+    const gyL = drawPairList(groutDesignLeft, margin, y);
+    const gyR = drawPairList(groutDesignRight, margin + colW + colGap, y);
+    y = Math.max(gyL, gyR) + 2;
+
+    if (
+      gs.hasLockedStartEstimate &&
+      (Math.abs(se.designVolumeL - gs.designVolumeL) > 0.5 ||
+        Math.abs(se.estimatedCementKg - gs.estimatedCementKg) > 0.5 ||
+        Math.abs(se.yieldPerMixL - gs.yieldPerMixL) > 0.1)
+    ) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(7.4);
+      doc.setTextColor(71, 85, 105);
+      const noteLine = toPdfSafeText(
+        `Comparison uses the locked Start Estimate (${se.waterRatio}:${se.cementRatio}:${se.bentoniteRatio}, ${se.designVolumeL.toFixed(1)} L); active calculator batch (${gs.yieldPerMixL.toFixed(1)} L/mix) differs.`
+      );
+      const lines = doc.splitTextToSize(noteLine, contentW);
+      doc.text(lines, margin, y + 2.5);
+      y += lines.length * 3.5 + 1.5;
+    }
+
+    // Start Estimate vs Actual Materials Comparison Table (including total kg for cement, bentonite & water)
+    {
+      const gCols = [
+        { label: 'Material / Metric', w: 40, align: 'left' as const },
+        { label: 'Start Estimate (Design)', w: 52, align: 'left' as const },
+        { label: 'Actual Used (Diary)', w: 54, align: 'left' as const },
+        { label: 'Diff (Actual - Start)', w: contentW - 146, align: 'left' as const },
+      ];
+      const drawGroutCompHeader = () => {
+        doc.setFillColor(226, 232, 240);
+        doc.rect(margin, y, contentW, 6.2, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.8);
+        doc.setTextColor(30, 41, 59);
+        let cx = margin;
+        for (const col of gCols) {
+          doc.text(toPdfSafeText(col.label), cx + 1.5, y + 4.3);
+          cx += col.w;
+        }
+        y += 6.5;
+      };
+
+      const diffMix = gs.totalMixesDone - se.estimatedMixesExact;
+      const diffVolDesign = gs.totalGroutPumpedL - se.designVolumeL;
+      const diffCemKg = gs.totalCementKg - se.estimatedCementKg;
+      const diffBentKg = gs.totalBentoniteKg - se.estimatedBentoniteKg;
+      const diffWaterL = gs.totalWaterL - se.estimatedWaterL;
+      const fmtSigned = (n: number, dec = 1) => `${n >= 0 ? '+' : ''}${n.toFixed(dec)}`;
+
+      const compRows: Array<[string, string, string, string]> = [
+        [
+          'Batches / Mixes',
+          `${se.estimatedMixesExact.toFixed(1)} exact (${se.estimatedMixesCeil} whole)`,
+          `${gs.totalMixesDone} mix${gs.totalMixesDone === 1 ? '' : 'es'}`,
+          `${fmtSigned(diffMix, 1)} mixes`,
+        ],
+        [
+          'Grout Volume',
+          `${se.designVolumeL.toFixed(1)} L (Neat: ${se.neatVolumeL.toFixed(1)} L)`,
+          `${gs.totalGroutPumpedL.toFixed(1)} L`,
+          `${fmtSigned(diffVolDesign, 1)} L vs design (${fmtSigned(gs.volumeDiffVsNeatL, 1)} L vs neat)`,
+        ],
+        [
+          'Cement (kg / bags)',
+          `${se.estimatedCementKg.toFixed(1)} kg (${se.estimatedCementBagsExact.toFixed(1)} / ${se.estimatedCementBagsCeil} whole)`,
+          `${gs.totalCementKg.toFixed(1)} kg (${gs.totalCementBagsExact.toFixed(2)} / ${gs.totalCementBagsCeil} whole)`,
+          `${fmtSigned(diffCemKg, 1)} kg`,
+        ],
+        [
+          'Bentonite (kg / bags)',
+          `${se.estimatedBentoniteKg.toFixed(1)} kg (${se.estimatedBentoniteBagsExact.toFixed(1)} / ${se.estimatedBentoniteBagsCeil} whole)`,
+          `${gs.totalBentoniteKg.toFixed(1)} kg (${gs.totalBentoniteBagsExact.toFixed(2)} / ${gs.totalBentoniteBagsCeil} whole)`,
+          `${fmtSigned(diffBentKg, 1)} kg`,
+        ],
+        [
+          'Water (L / kg)',
+          `${se.estimatedWaterL.toFixed(1)} L (${se.estimatedWaterL.toFixed(1)} kg)`,
+          `${gs.totalWaterL.toFixed(1)} L (${gs.totalWaterL.toFixed(1)} kg)`,
+          `${fmtSigned(diffWaterL, 1)} L (${fmtSigned(diffWaterL, 1)} kg)`,
+        ],
+      ];
+
+      drawGroutCompHeader();
+      doc.setFontSize(7.8);
+      compRows.forEach((rowVals, idx) => {
+        const wrappedCells = rowVals.map((val, cIdx) =>
+          doc.splitTextToSize(toPdfSafeText(val), gCols[cIdx].w - 3)
+        );
+        const maxLines = Math.max(...wrappedCells.map((l) => l.length), 1);
+        const rowH = maxLines * 3.8 + 2.2;
+        if (y + rowH > footerLimit) {
+          doc.addPage('a4', 'portrait');
+          y = 14;
+          drawGroutCompHeader();
+        }
+        if (idx % 2 === 1) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(margin, y - 0.5, contentW, rowH, 'F');
+        }
+        let cx = margin;
+        wrappedCells.forEach((lines, cIdx) => {
+          doc.setFont('helvetica', cIdx === 0 ? 'bold' : 'normal');
+          doc.setTextColor(15, 23, 42);
+          doc.text(lines, cx + 1.5, y + 3.4);
+          cx += gCols[cIdx].w;
+        });
+        y += rowH;
+      });
+      y += 3.5;
+    }
+
+    // 4. Site Diary Log & Casings Used
+    drawSectionHeading(
+      gs.casingUsageTotals.length > 0
+        ? `4. Site Diary Log & Casings Used (${params.siteDiary.length} entries)`
+        : `4. Site Diary Log (${params.siteDiary.length} entries)`,
+      params.siteDiary.length > 0 ? 22 : 10
+    );
+
+    if (gs.casingUsageTotals.length > 0) {
+      const cCols = [
+        { label: 'Casing Dimension', w: 94, align: 'left' as const },
+        { label: 'Sections Used', w: 42, align: 'right' as const },
+        { label: `Total Length (${params.unit})`, w: contentW - 136, align: 'right' as const },
+      ];
+      ensureSpace(14 + gs.casingUsageTotals.length * 6);
+      doc.setFillColor(224, 231, 255);
+      doc.rect(margin, y, contentW, 6.2, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.8);
+      doc.setTextColor(30, 27, 75);
+      let cx = margin;
+      for (const col of cCols) {
+        const tx = col.align === 'right' ? cx + col.w - 2 : cx + 2;
+        doc.text(toPdfSafeText(col.label), tx, y + 4.3, { align: col.align });
+        cx += col.w;
+      }
+      y += 6.5;
+
+      doc.setFontSize(7.8);
+      gs.casingUsageTotals.forEach((ct, idx) => {
+        if (idx % 2 === 1) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(margin, y - 0.5, contentW, 5.5, 'F');
+        }
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(15, 23, 42);
+        doc.text(toPdfSafeText(ct.dimension), margin + 2, y + 3.5);
+        doc.text(String(ct.totalSections), margin + cCols[0].w + cCols[1].w - 2, y + 3.5, {
+          align: 'right',
+        });
+        doc.text(
+          `${ct.totalLength.toFixed(2)} ${params.unit}`,
+          margin + contentW - 2,
+          y + 3.5,
+          { align: 'right' }
+        );
+        y += 5.5;
+      });
+
+      // Total row
+      doc.setFillColor(238, 242, 255);
+      doc.rect(margin, y - 0.5, contentW, 5.8, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(30, 27, 75);
+      doc.text('Total Casings Used', margin + 2, y + 3.7);
+      doc.text(
+        String(gs.totalCasingSections),
+        margin + cCols[0].w + cCols[1].w - 2,
+        y + 3.7,
+        { align: 'right' }
+      );
+      doc.text(
+        `${gs.totalCasingLength.toFixed(2)} ${params.unit}`,
+        margin + contentW - 2,
+        y + 3.7,
+        { align: 'right' }
+      );
+      y += 8.5;
+    }
+
+    if (params.siteDiary.length === 0) {
+      ensureSpace(8);
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text('No site diary entries recorded for this installation.', margin, y + 3);
+      y += 9;
+    } else {
+      const diaryCols = [
+        { label: 'Date & Time', w: 34, align: 'left' as const },
+        { label: 'By', w: 24, align: 'left' as const },
+        { label: 'Stage', w: 28, align: 'left' as const },
+        { label: 'Mixes', w: 16, align: 'right' as const },
+        { label: 'Field Notes, Casings & Materials', w: contentW - 102, align: 'left' as const },
+      ];
+
+      const drawDiaryHeader = () => {
+        doc.setFillColor(226, 232, 240);
+        doc.rect(margin, y, contentW, 6.5, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        doc.setTextColor(30, 41, 59);
+        let cx = margin;
+        for (const col of diaryCols) {
+          const tx = col.align === 'right' ? cx + col.w - 1.5 : cx + 1.5;
+          doc.text(col.label, tx, y + 4.5, { align: col.align });
+          cx += col.w;
+        }
+        y += 7;
+      };
+
+      drawDiaryHeader();
+      doc.setFontSize(8);
+      const sortedDiary = [...params.siteDiary].sort(
+        (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+      );
+
+      sortedDiary.forEach((entry, idx) => {
+        const dtStr = toPdfSafeText(formatDateTimeShort(entry.timestamp));
+        const byStr = toPdfSafeText(entry.author || '-');
+        const stgStr = toPdfSafeText(entry.stage || '-');
+        const mixStr = String(entry.mixesCount ?? 0);
+        let rawNote = entry.notes || '-';
+        const resolvedMat = resolveDiaryEntryMaterials(entry, {
+          waterL: gs.waterPerMixL,
+          cementKg: gs.cementPerMixKg,
+          bentoniteKg: gs.bentonitePerMixKg,
+          volumeL: gs.yieldPerMixL,
+        });
+        const hasEntryMaterials =
+          entry.mixesCount > 0 ||
+          resolvedMat.volumeL > 0 ||
+          resolvedMat.cementKg > 0 ||
+          resolvedMat.bentoniteKg > 0 ||
+          resolvedMat.waterL > 0;
+        if (hasEntryMaterials && !/kg\s*cem(?:ent)?/i.test(rawNote)) {
+          const bVol = resolvedMat.volumeL.toFixed(1);
+          const bCem = resolvedMat.cementKg.toFixed(1);
+          const bBent = resolvedMat.bentoniteKg.toFixed(2);
+          const bWat = resolvedMat.waterL.toFixed(1);
+          rawNote = `${rawNote} [${bVol} L: ${bCem} kg cem, ${bBent} kg bent, ${bWat} L water]`;
+        }
+        if (entry.casingUsage && !/casing used:/i.test(rawNote) && !/\[casing:/i.test(rawNote)) {
+          const cu = entry.casingUsage;
+          const parts = [
+            cu.dimension || 'Casing',
+            cu.sectionsCount !== null ? `${cu.sectionsCount} sec` : '',
+            cu.sectionLength !== null ? `x ${cu.sectionLength.toFixed(2)} ${params.unit}` : '',
+            cu.sectionsCount !== null && cu.sectionLength !== null
+              ? `= ${(cu.sectionsCount * cu.sectionLength).toFixed(2)} ${params.unit}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          rawNote = `${rawNote} [Casing: ${parts}]`;
+        }
+        const noteStr = toPdfSafeText(rawNote);
+
+        const noteLines = doc.splitTextToSize(noteStr, diaryCols[4].w - 3);
+        const dtLines = doc.splitTextToSize(dtStr, diaryCols[0].w - 2);
+        const byLines = doc.splitTextToSize(byStr, diaryCols[1].w - 2);
+        const stgLines = doc.splitTextToSize(stgStr, diaryCols[2].w - 2);
+        const rowLines = Math.max(
+          noteLines.length,
+          dtLines.length,
+          byLines.length,
+          stgLines.length,
+          1
+        );
+        const rowH = rowLines * 4 + 2.5;
+
+        if (y + rowH > footerLimit) {
+          doc.addPage('a4', 'portrait');
+          y = 14;
+          drawDiaryHeader();
+        }
+
+        if (idx % 2 === 1) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(margin, y - 0.5, contentW, rowH, 'F');
+        }
+
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(15, 23, 42);
+        let cx = margin;
+        doc.text(dtLines, cx + 1.5, y + 3.5);
+        cx += diaryCols[0].w;
+        doc.text(byLines, cx + 1.5, y + 3.5);
+        cx += diaryCols[1].w;
+        doc.text(stgLines, cx + 1.5, y + 3.5);
+        cx += diaryCols[2].w;
+        doc.setFont('helvetica', 'bold');
+        doc.text(mixStr, cx + diaryCols[3].w - 1.5, y + 3.5, { align: 'right' });
+        cx += diaryCols[3].w;
+        doc.setFont('helvetica', 'normal');
+        doc.text(noteLines, cx + 1.5, y + 3.5);
+
+        y += rowH;
+      });
+    }
+
+    // 5. Schematic Page
+    if (params.svgElement) {
+      const canvas = await serializeSvgToCanvas(params.svgElement, 2);
+      const imgData = canvas.toDataURL('image/png');
+      doc.addPage('a4', 'portrait');
+      y = 14;
+      drawSectionHeading('5. VWP Borehole Installation Schematic');
+      const availW = contentW;
+      const availH = footerLimit - y - 2;
+      const aspect = canvas.width / Math.max(canvas.height, 1);
+      let drawW = availW;
+      let drawH = drawW / aspect;
+      if (drawH > availH) {
+        drawH = availH;
+        drawW = drawH * aspect;
+      }
+      const drawX = margin + (availW - drawW) / 2;
+      doc.addImage(imgData, 'PNG', drawX, y, drawW, drawH);
+    }
+
+    // 6. Site Photos
+    if (params.photos.length > 0) {
+      doc.addPage('a4', 'portrait');
+      y = 14;
+      drawSectionHeading(`6. Installation Site Photos (${params.photos.length})`);
+      const cardGap = 6;
+      const cardW = (contentW - cardGap) / 2;
+      const imgH = 58;
+      const cardH = imgH + 14;
+
+      for (let i = 0; i < params.photos.length; i += 2) {
+        if (y + cardH > footerLimit) {
+          doc.addPage('a4', 'portrait');
+          y = 14;
+        }
+        for (let c = 0; c < 2; c++) {
+          const ph = params.photos[i + c];
+          if (!ph) continue;
+          const cx = margin + c * (cardW + cardGap);
+          doc.setDrawColor(203, 213, 225);
+          doc.rect(cx, y, cardW, cardH);
+
+          const imgFmt = ph.dataUrl.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+          try {
+            doc.addImage(ph.dataUrl, imgFmt, cx + 2, y + 2, cardW - 4, imgH);
+          } catch {
+            // Skip unreadable image safely
+          }
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8);
+          doc.setTextColor(15, 23, 42);
+          const cap = toPdfSafeText(ph.caption || `Photo #${i + c + 1}`);
+          doc.text(cap.slice(0, 48), cx + 2.5, y + imgH + 6.5);
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(7);
+          doc.setTextColor(100, 116, 139);
+          doc.text(
+            toPdfSafeText(formatDateTimeShort(ph.takenAt)),
+            cx + 2.5,
+            y + imgH + 10.8
+          );
+        }
+        y += cardH + 5;
+      }
+    }
+
+    addFooterToAllPages();
+    const pdfBytes = new Uint8Array(doc.output('arraybuffer'));
+    return saveOrShareFile(pdfBytes, params.filename, 'application/pdf', {
+      category: 'vwp_report',
+      projectName: params.projectName,
+      boreholeName: params.boreholeName,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      message:
+        err instanceof Error ? err.message : 'VWP Installation Report PDF export failed.',
+    };
+  }
+}
+
+export interface MagExGraphSummaryRow {
+  magnet: string;
+  firstVal: string;
+  latestVal: string;
+  minVal: string;
+  maxVal: string;
+  spreadVal: string;
+}
+
+export interface ExportMagExGraphPdfParams {
+  svgElement: SVGSVGElement;
+  projectName: string;
+  client?: string;
+  boreholeName: string;
+  location?: string;
+  metricTitle: string;
+  leftMetadata: Array<[string, string]>;
+  rightMetadata: Array<[string, string]>;
+  summaryRows: MagExGraphSummaryRow[];
+  filename: string;
+}
+
+export async function exportMagExGraphPdf(
+  params: ExportMagExGraphPdfParams
+): Promise<ExportResult> {
+  try {
+    const canvas = await serializeSvgToCanvas(params.svgElement, 3);
+    const imgData = canvas.toDataURL('image/png');
+
+    const doc = new jsPDF({
+      orientation: 'landscape',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const margin = 12;
+    const contentW = pageW - margin * 2;
+    const footerLimit = pageH - 13;
+    let y = 12;
+
+    const addFooterToAllPages = () => {
+      const totalPages = doc.getNumberOfPages();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setDrawColor(226, 232, 240);
+        doc.line(margin, pageH - 10, pageW - margin, pageH - 10);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(
+          toPdfSafeText(
+            `Geotechnical Installation Tool | Manual Readings Graph | ${params.projectName} | ${params.boreholeName}`
+          ),
+          margin,
+          pageH - 6
+        );
+        doc.text(`Page ${p} of ${totalPages}`, pageW - margin, pageH - 6, {
+          align: 'right',
+        });
+      }
+    };
+
+    // Header Banner
+    doc.setFillColor(15, 23, 42);
+    doc.rect(margin, y, contentW, 15, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(255, 255, 255);
+    doc.text(
+      toPdfSafeText(`${params.boreholeName} - Multi-Magnet Displacement Graph`),
+      margin + 4,
+      y + 6.2
+    );
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(203, 213, 225);
+    const subParts = [
+      `Project: ${params.projectName}`,
+      params.client ? `Client: ${params.client}` : '',
+      params.location ? `Location: ${params.location}` : '',
+      params.metricTitle,
+      `Generated: ${formatDateTimeShort(new Date().toISOString())}`,
+    ].filter(Boolean);
+    doc.text(toPdfSafeText(subParts.join(' | ')), margin + 4, y + 11.6);
+    y += 18;
+
+    // 2-Column Metadata Bar
+    const colGap = 10;
+    const colW = (contentW - colGap) / 2;
+    const drawPairList = (
+      items: Array<[string, string]>,
+      rx: number,
+      startY: number
+    ): number => {
+      let curY = startY;
+      doc.setFontSize(8.5);
+      for (const [k, v] of items) {
+        const lbl = `${toPdfSafeText(k)}:`;
+        const val = toPdfSafeText(v || '-');
+        const labelOffset = 34;
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(71, 85, 105);
+        const lLines = doc.splitTextToSize(lbl, labelOffset - 2);
+        doc.text(lLines, rx, curY);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(15, 23, 42);
+        const vLines = doc.splitTextToSize(val, Math.max(colW - labelOffset, 24));
+        doc.text(vLines, rx + labelOffset, curY);
+
+        curY += Math.max(lLines.length, vLines.length) * 4 + 1;
+      }
+      return curY;
+    };
+
+    const yL = drawPairList(params.leftMetadata, margin, y);
+    const yR = drawPairList(params.rightMetadata, margin + colW + colGap, y);
+    y = Math.max(yL, yR) + 1.5;
+
+    doc.setDrawColor(203, 213, 225);
+    doc.line(margin, y, pageW - margin, y);
+    y += 3.5;
+
+    // Graph Image on Page 1
+    const availW = contentW;
+    const availH = footerLimit - y - 2;
+    const imgAspect = canvas.width / Math.max(canvas.height, 1);
+
+    let drawW = availW;
+    let drawH = drawW / imgAspect;
+    if (drawH > availH) {
+      drawH = availH;
+      drawW = drawH * imgAspect;
+    }
+    const drawX = margin + (availW - drawW) / 2;
+    doc.addImage(imgData, 'PNG', drawX, y, drawW, drawH);
+
+    // Summary Table on Page 2 (clean spacing, zero crowding)
+    if (params.summaryRows.length > 0) {
+      doc.addPage('a4', 'landscape');
+      y = 14;
+
+      doc.setFillColor(241, 245, 249);
+      doc.rect(margin, y, contentW, 7.5, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(15, 23, 42);
+      doc.text(
+        toPdfSafeText(`Visible Magnets Summary - ${params.metricTitle}`),
+        margin + 3,
+        y + 5.1
+      );
+      y += 10;
+
+      const cols = [
+        { label: 'Magnet', w: 52, align: 'left' as const },
+        { label: 'First Visible', w: 44, align: 'right' as const },
+        { label: 'Latest Visible', w: 44, align: 'right' as const },
+        { label: 'Min', w: 44, align: 'right' as const },
+        { label: 'Max', w: 44, align: 'right' as const },
+        { label: 'Spread (Max - Min)', w: contentW - 228, align: 'right' as const },
+      ];
+
+      const drawTableHeader = () => {
+        doc.setFillColor(226, 232, 240);
+        doc.rect(margin, y, contentW, 7, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.5);
+        doc.setTextColor(30, 41, 59);
+        let cx = margin;
+        for (const col of cols) {
+          const tx = col.align === 'right' ? cx + col.w - 2 : cx + 2;
+          doc.text(toPdfSafeText(col.label), tx, y + 4.8, { align: col.align });
+          cx += col.w;
+        }
+        y += 7.5;
+      };
+
+      drawTableHeader();
+      doc.setFontSize(8.5);
+
+      params.summaryRows.forEach((row, idx) => {
+        if (y + 6.5 > footerLimit) {
+          doc.addPage('a4', 'landscape');
+          y = 14;
+          drawTableHeader();
+        }
+        if (idx % 2 === 1) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(margin, y - 0.5, contentW, 6, 'F');
+        }
+
+        const cells = [
+          row.magnet,
+          row.firstVal,
+          row.latestVal,
+          row.minVal,
+          row.maxVal,
+          row.spreadVal,
+        ];
+        let cx = margin;
+        cells.forEach((val, cIdx) => {
+          const col = cols[cIdx];
+          doc.setFont('helvetica', cIdx === 0 || cIdx === 2 ? 'bold' : 'normal');
+          doc.setTextColor(15, 23, 42);
+          const tx = col.align === 'right' ? cx + col.w - 2 : cx + 2;
+          doc.text(toPdfSafeText(val), tx, y + 4, { align: col.align });
+          cx += col.w;
+        });
+        y += 6;
+      });
+    }
+
+    addFooterToAllPages();
+    const pdfBytes = new Uint8Array(doc.output('arraybuffer'));
+    return saveOrShareFile(pdfBytes, params.filename, 'application/pdf', {
+      category: 'graph',
+      projectName: params.projectName,
+      boreholeName: params.boreholeName,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Graph PDF export failed.',
+    };
+  }
+}
+
+function getImageNaturalSize(
+  dataUrl: string
+): Promise<{ width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        resolve({ width: img.naturalWidth, height: img.naturalHeight });
+      } else {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
+function formatShiftDateForPdf(isoDate: string): string {
+  if (!isoDate) return '';
+  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  return isoDate;
+}
+
+async function loadImageAsWhiteBackedPngDataUrl(
+  url: string
+): Promise<{ dataUrl: string; width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+        resolve(null);
+        return;
+      }
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0);
+        resolve({
+          dataUrl: canvas.toDataURL('image/png'),
+          width: img.naturalWidth,
+          height: img.naturalHeight,
+        });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}
+
+export async function buildShiftReportPdfBytes(
+  report: ShiftReport
+): Promise<Uint8Array> {
+  const shiftLogo = await loadImageAsWhiteBackedPngDataUrl(
+    '/assets/aistudio/image_59022db4.png'
+  );
+
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const pageW = doc.internal.pageSize.getWidth(); // 210
+    const pageH = doc.internal.pageSize.getHeight(); // 297
+    const margin = 10;
+    const contentW = pageW - margin * 2; // 190
+    const footerLimit = pageH - 12;
+
+    const drawCheckmark = (cx: number, cy: number) => {
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.5);
+      doc.line(cx - 1.5, cy + 0.1, cx - 0.3, cy + 1.3);
+      doc.line(cx - 0.3, cy + 1.3, cx + 1.8, cy - 1.4);
+      doc.setLineWidth(0.25);
+    };
+
+    const drawShiftHeader = (): number => {
+      const hy = 9;
+      const hh = 15;
+      const rightBoxW = 58;
+      const leftBoxW = contentW - rightBoxW;
+
+      doc.setDrawColor(71, 85, 105);
+      doc.setLineWidth(0.25);
+      doc.rect(margin, hy, leftBoxW, hh);
+      doc.rect(margin + leftBoxW, hy, rightBoxW, hh);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text('Shift Report', margin + leftBoxW / 2, hy + 9.2, { align: 'center' });
+
+      if (shiftLogo) {
+        const padX = 2.5;
+        const padY = 1.6;
+        const maxW = rightBoxW - padX * 2;
+        const maxH = hh - padY * 2;
+        const scale = Math.min(maxW / shiftLogo.width, maxH / shiftLogo.height);
+        const drawW = shiftLogo.width * scale;
+        const drawH = shiftLogo.height * scale;
+        const imgX = margin + leftBoxW + (rightBoxW - drawW) / 2;
+        const imgY = hy + (hh - drawH) / 2;
+        doc.addImage(shiftLogo.dataUrl, 'PNG', imgX, imgY, drawW, drawH);
+      } else {
+        // Fallback vector emblem if logo asset fails to load
+        const bx = margin + leftBoxW + 4;
+        const by = hy + 2;
+        doc.setFillColor(13, 148, 136);
+        doc.circle(bx + 5.2, by + 6.5, 4.3, 'F');
+        doc.setDrawColor(13, 148, 136);
+        doc.setLineWidth(0.6);
+        doc.line(bx + 5.2, by + 0.8, bx + 1.1, by + 6.5);
+        doc.line(bx + 5.2, by + 0.8, bx + 9.3, by + 6.5);
+        doc.line(bx + 5.2, by + 0.8, bx + 5.2, by + 11.2);
+        doc.setDrawColor(255, 255, 255);
+        doc.setLineWidth(0.45);
+        doc.line(bx + 5.2, by + 2.6, bx + 5.2, by + 9.6);
+        doc.setLineWidth(0.25);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.setTextColor(13, 148, 136);
+        doc.text('UNEARTHED', bx + 11.5, by + 6.5);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.2);
+        doc.text('GEOTECHNICAL', bx + 11.5, by + 10.2);
+      }
+
+      return hy + hh + 3.5;
+    };
+
+    const addFooterToAllPages = () => {
+      const totalPages = doc.getNumberOfPages();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setDrawColor(226, 232, 240);
+        doc.line(margin, pageH - 9, pageW - margin, pageH - 9);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
+        const siteLabel = report.siteName || report.jobNumber || 'Field Shift';
+        doc.text(
+          toPdfSafeText(`Geotechnical Installation Tool | Shift Report | ${siteLabel}`),
+          margin,
+          pageH - 5
+        );
+        doc.text(`Page ${p} of ${totalPages}`, pageW - margin, pageH - 5, {
+          align: 'right',
+        });
+      }
+    };
+
+    const ensurePageSpace = (curY: number, neededMm: number): number => {
+      if (curY + neededMm > footerLimit) {
+        doc.addPage('a4', 'portrait');
+        return drawShiftHeader();
+      }
+      return curY;
+    };
+
+    // ================= PAGE 1 =================
+    let y = drawShiftHeader();
+    doc.setDrawColor(51, 65, 85);
+    doc.setLineWidth(0.25);
+
+    const leftColW = 114;
+    const rightColW = contentW - leftColW;
+
+    // Row 1: Job Number | Date
+    {
+      const jobLines = doc.splitTextToSize(
+        toPdfSafeText(report.jobNumber || ''),
+        leftColW - 28
+      );
+      const dateText = toPdfSafeText(formatShiftDateForPdf(report.date));
+      const rowH = Math.max(8, jobLines.length * 4 + 3.5);
+      doc.rect(margin, y, leftColW, rowH);
+      doc.rect(margin + leftColW, y, rightColW, rowH);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text('Job Number:', margin + 2, y + 5.2);
+      doc.setFont('helvetica', 'normal');
+      doc.text(jobLines, margin + 24, y + 5.2);
+
+      doc.setFont('helvetica', 'bold');
+      doc.text('Date:', margin + leftColW + 2, y + 5.2);
+      doc.setFont('helvetica', 'normal');
+      doc.text(dateText, margin + leftColW + 13, y + 5.2);
+      y += rowH;
+    }
+
+    // Row 2: Site Name & Client/Contact | Site Supervisor Names
+    {
+      const siteLines = doc.splitTextToSize(
+        toPdfSafeText(report.siteName || ''),
+        leftColW - 22
+      );
+      const clientLines = doc.splitTextToSize(
+        toPdfSafeText(report.clientAndContact || ''),
+        leftColW - 35
+      );
+      const supLines = doc.splitTextToSize(
+        toPdfSafeText(report.siteSupervisorNames || ''),
+        rightColW - 4
+      );
+      const leftH =
+        4.5 + Math.max(siteLines.length, 1) * 4 + 2 + Math.max(clientLines.length, 1) * 4 + 3;
+      const rightH = 6.5 + Math.max(supLines.length, 1) * 4 + 3;
+      const rowH = Math.max(15, leftH, rightH);
+
+      doc.rect(margin, y, leftColW, rowH);
+      doc.rect(margin + leftColW, y, rightColW, rowH);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.text('Site Name:', margin + 2, y + 5);
+      doc.setFont('helvetica', 'normal');
+      doc.text(siteLines, margin + 21, y + 5);
+
+      const clientY = y + 5 + Math.max(siteLines.length, 1) * 4 + 1.5;
+      doc.setFont('helvetica', 'bold');
+      doc.text('Client and Contact:', margin + 2, clientY);
+      doc.setFont('helvetica', 'normal');
+      doc.text(clientLines, margin + 33, clientY);
+
+      doc.setFont('helvetica', 'bold');
+      doc.text('Site Supervisor Names:', margin + leftColW + 2, y + 5);
+      doc.setFont('helvetica', 'normal');
+      doc.text(supLines, margin + leftColW + 2, y + 10);
+
+      y += rowH;
+    }
+
+    // Row 3: Site Conditions | Weather
+    {
+      const scLines = doc.splitTextToSize(
+        toPdfSafeText(report.siteConditions || ''),
+        leftColW - 28
+      );
+      const wLines = doc.splitTextToSize(
+        toPdfSafeText(report.weather || ''),
+        rightColW - 20
+      );
+      const rowH = Math.max(9.5, Math.max(scLines.length, wLines.length) * 4 + 4);
+      doc.rect(margin, y, leftColW, rowH);
+      doc.rect(margin + leftColW, y, rightColW, rowH);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.text('Site Conditions:', margin + 2, y + 5.5);
+      doc.setFont('helvetica', 'normal');
+      doc.text(scLines, margin + 27, y + 5.5);
+
+      doc.setFont('helvetica', 'bold');
+      doc.text('Weather:', margin + leftColW + 2, y + 5.5);
+      doc.setFont('helvetica', 'normal');
+      doc.text(wLines, margin + leftColW + 17, y + 5.5);
+      y += rowH;
+    }
+
+    // Row 4 & 5: Shift Times & Work Times
+    const timeColWidths = [24, 42, 24, 44, 24, 32]; // sum = 190
+    const drawTimeRow = (
+      startLbl: string,
+      startVal: string,
+      endLbl: string,
+      endVal: string,
+      totVal: string
+    ) => {
+      const rowH = 8.5;
+      let cx = margin;
+      const cells: Array<{ text: string; bold: boolean }> = [
+        { text: startLbl, bold: true },
+        { text: startVal, bold: false },
+        { text: endLbl, bold: true },
+        { text: endVal, bold: false },
+        { text: 'Total Hours', bold: true },
+        { text: totVal, bold: false },
+      ];
+      cells.forEach((cell, idx) => {
+        const w = timeColWidths[idx];
+        doc.rect(cx, y, w, rowH);
+        doc.setFont('helvetica', cell.bold ? 'bold' : 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(15, 23, 42);
+        doc.text(toPdfSafeText(cell.text || ''), cx + 2, y + 5.5);
+        cx += w;
+      });
+      y += rowH;
+    };
+
+    drawTimeRow(
+      'Shift Start',
+      report.shiftStartTime,
+      'Shift End',
+      report.shiftEndTime,
+      report.shiftTotalHours
+    );
+    drawTimeRow(
+      'Work Start',
+      report.workStartTime,
+      'Work End',
+      report.workEndTime,
+      report.workTotalHours
+    );
+
+    // Row 6: Work Type (X) 2x4 Grid
+    {
+      const wtLabelW = 24;
+      const wtCellW = (contentW - wtLabelW) / 4; // 41.5mm each
+      const wtRowH = 11.5;
+      const totalWtH = wtRowH * 2;
+      doc.rect(margin, y, wtLabelW, totalWtH);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text('Work Type', margin + 2, y + 6);
+      doc.text('(X)', margin + 2, y + 10.5);
+
+      const workTypeGrid: Array<Array<{ id: ShiftWorkType; label: string }>> = [
+        [
+          { id: 'inspection', label: 'Inspection' },
+          { id: 'installation', label: 'Installation' },
+          { id: 'maintenance', label: 'Maintenance/Remedial' },
+          { id: 'monitoring', label: 'Monitoring Survey' },
+        ],
+        [
+          { id: 'ground_investigations', label: 'Ground Investigations' },
+          { id: 'geophysical', label: 'Geophysical Survey' },
+          { id: 'utilities_drainage', label: 'Utilities / Drainage Survey' },
+          { id: 'topographical', label: 'Topographical Survey / Setting Out' },
+        ],
+      ];
+
+      const selectedSet = new Set(report.workTypes);
+      workTypeGrid.forEach((rowItems, rIdx) => {
+        rowItems.forEach((item, cIdx) => {
+          const cx = margin + wtLabelW + cIdx * wtCellW;
+          const cy = y + rIdx * wtRowH;
+          doc.rect(cx, cy, wtCellW, wtRowH);
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(7.5);
+          doc.setTextColor(15, 23, 42);
+          const lblLines = doc.splitTextToSize(item.label, wtCellW - 3);
+          doc.text(lblLines.slice(0, 2), cx + wtCellW / 2, cy + 3.8, {
+            align: 'center',
+          });
+
+          if (selectedSet.has(item.id)) {
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(9.5);
+            doc.setTextColor(15, 23, 42);
+            doc.text('X', cx + wtCellW / 2, cy + 10.2, { align: 'center' });
+          } else {
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(8);
+            doc.setTextColor(203, 213, 225);
+            doc.text('X', cx + wtCellW / 2, cy + 10.2, { align: 'center' });
+          }
+        });
+      });
+      doc.setTextColor(15, 23, 42);
+      y += totalWtH;
+    }
+
+    // Row 7: Operative Names
+    {
+      const opLines = doc.splitTextToSize(
+        toPdfSafeText(report.operativeNames || ''),
+        contentW - 34
+      );
+      const rowH = Math.max(9.5, opLines.length * 4 + 4);
+      doc.rect(margin, y, contentW, rowH);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.text('Operative Names:', margin + 2, y + 5.5);
+      doc.setFont('helvetica', 'normal');
+      doc.text(opLines, margin + 32, y + 5.5);
+      y += rowH;
+    }
+
+    // Row 8: Tasks Table
+    {
+      const tasksToRender = [...report.tasks];
+      while (tasksToRender.length < 3) {
+        tasksToRender.push({ id: `blank-${tasksToRender.length}`, from: '', to: '', description: '' });
+      }
+      const taskPad = 2.5;
+      const taskColW = [18, 18, contentW - taskPad * 2 - 36]; // inside padded container
+      const innerW = contentW - taskPad * 2;
+
+      // Header row of Tasks block
+      const drawTasksBlockHeader = () => {
+        doc.rect(margin, y, contentW, 13);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.5);
+        doc.text('Tasks:', margin + 2, y + 4.8);
+        const hy = y + 6.5;
+        doc.setFillColor(248, 250, 252);
+        doc.rect(margin + taskPad, hy, taskColW[0], 6, 'FD');
+        doc.rect(margin + taskPad + taskColW[0], hy, taskColW[1], 6, 'FD');
+        doc.rect(margin + taskPad + taskColW[0] + taskColW[1], hy, taskColW[2], 6, 'FD');
+        doc.setFontSize(8);
+        doc.text('From', margin + taskPad + taskColW[0] / 2, hy + 4.2, { align: 'center' });
+        doc.text('To', margin + taskPad + taskColW[0] + taskColW[1] / 2, hy + 4.2, { align: 'center' });
+        doc.text(
+          'Description',
+          margin + taskPad + taskColW[0] + taskColW[1] + taskColW[2] / 2,
+          hy + 4.2,
+          { align: 'center' }
+        );
+        y += 12.5;
+      };
+
+      y = ensurePageSpace(y, 24);
+      drawTasksBlockHeader();
+
+      for (const t of tasksToRender) {
+        const descLines = doc.splitTextToSize(
+          toPdfSafeText(t.description || ''),
+          taskColW[2] - 4
+        );
+        const rH = Math.max(6.2, descLines.length * 3.8 + 2.4);
+        if (y + rH > footerLimit) {
+          doc.addPage('a4', 'portrait');
+          y = drawShiftHeader();
+          drawTasksBlockHeader();
+        }
+        // Outer side borders + inner task cell borders
+        doc.line(margin, y, margin, y + rH);
+        doc.line(margin + contentW, y, margin + contentW, y + rH);
+        doc.rect(margin + taskPad, y, taskColW[0], rH);
+        doc.rect(margin + taskPad + taskColW[0], y, taskColW[1], rH);
+        doc.rect(margin + taskPad + taskColW[0] + taskColW[1], y, taskColW[2], rH);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.text(toPdfSafeText(t.from || ''), margin + taskPad + taskColW[0] / 2, y + 4.2, {
+          align: 'center',
+        });
+        doc.text(
+          toPdfSafeText(t.to || ''),
+          margin + taskPad + taskColW[0] + taskColW[1] / 2,
+          y + 4.2,
+          { align: 'center' }
+        );
+        doc.text(descLines, margin + taskPad + taskColW[0] + taskColW[1] + 2, y + 4.2);
+        y += rH;
+      }
+      // Small bottom margin inside Tasks outer box
+      doc.line(margin, y, margin, y + 2.5);
+      doc.line(margin + contentW, y, margin + contentW, y + 2.5);
+      doc.line(margin, y + 2.5, margin + contentW, y + 2.5);
+      y += 2.5;
+      void innerW;
+    }
+
+    // Row 9: Delays / Frustrated Access / Standing Time
+    {
+      const dLines = doc.splitTextToSize(
+        toPdfSafeText(report.delaysStandingTime || 'No'),
+        contentW - 4
+      );
+      const rowH = Math.max(12.5, 6.5 + dLines.length * 3.8 + 2.5);
+      y = ensurePageSpace(y, rowH);
+      doc.rect(margin, y, contentW, rowH);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.text('Delays/Frustrated Access/Standing Time, etc.:', margin + 2, y + 4.8);
+      doc.setFont('helvetica', 'normal');
+      doc.text(dLines, margin + 2, y + 9.5);
+      y += rowH;
+    }
+
+    // Row 10: Equipment for next shift? YES / NO + If No
+    {
+      const needLines = doc.splitTextToSize(
+        toPdfSafeText(report.equipmentNeededNextShift || ''),
+        contentW - 48
+      );
+      const rowH = Math.max(15.5, 11.5 + needLines.length * 3.8 + 2);
+      y = ensurePageSpace(y, rowH);
+      doc.rect(margin, y, contentW, rowH);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.text('Do you have all equipment for the next shift? *', margin + 2, y + 5.2);
+
+      // YES / NO mini table matching template
+      const bx = margin + 92;
+      const by = y + 2.2;
+      const col1 = 16;
+      const col2 = 14;
+      doc.rect(bx, by, col1, 4.5);
+      doc.rect(bx + col1, by, col2, 4.5);
+      doc.rect(bx, by + 4.5, col1, 4.5);
+      doc.rect(bx + col1, by + 4.5, col2, 4.5);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.text('YES', bx + col1 / 2, by + 3.3, { align: 'center' });
+      doc.text('NO', bx + col1 / 2, by + 7.8, { align: 'center' });
+
+      if (report.allEquipmentForNextShift === 'yes') {
+        doc.setTextColor(15, 23, 42);
+        doc.text('X', bx + col1 + col2 / 2, by + 3.4, { align: 'center' });
+      } else if (report.allEquipmentForNextShift === 'no') {
+        doc.setTextColor(15, 23, 42);
+        doc.text('X', bx + col1 + col2 / 2, by + 7.9, { align: 'center' });
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text('If "No" what else do you need?', margin + 2, y + 10.5);
+      if (needLines.length > 0 && report.equipmentNeededNextShift.trim()) {
+        doc.setFont('helvetica', 'normal');
+        doc.text(needLines, margin + 46, y + 10.5);
+      }
+      y += rowH;
+    }
+
+    // Row 11: Equipment Used List
+    {
+      const eqLines = doc.splitTextToSize(
+        toPdfSafeText(report.equipmentUsedList || ''),
+        contentW - 4
+      );
+      const rowH = Math.max(12, 6.5 + eqLines.length * 3.8 + 2);
+      y = ensurePageSpace(y, rowH);
+      doc.rect(margin, y, contentW, rowH);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.text('Equipment Used List:', margin + 2, y + 4.8);
+      if (report.equipmentUsedList.trim()) {
+        doc.setFont('helvetica', 'normal');
+        doc.text(eqLines, margin + 2, y + 9.2);
+      }
+      y += rowH;
+    }
+
+    // Row 12: Instructions Received/Given
+    {
+      const insLines = doc.splitTextToSize(
+        toPdfSafeText(report.instructionsReceivedGiven || ''),
+        contentW - 4
+      );
+      const rowH = Math.max(12, 6.5 + insLines.length * 3.8 + 2);
+      y = ensurePageSpace(y, rowH);
+      doc.rect(margin, y, contentW, rowH);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.text('Instructions Received/Given:', margin + 2, y + 4.8);
+      if (report.instructionsReceivedGiven.trim()) {
+        doc.setFont('helvetica', 'normal');
+        doc.text(insLines, margin + 2, y + 9.2);
+      }
+      y += rowH;
+    }
+
+    // Row 13: Agency Staff Numbers (7-pair grid)
+    {
+      const blockH = 12.5;
+      y = ensurePageSpace(y, blockH);
+      doc.rect(margin, y, contentW, 5.5);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.text('Agency Staff Numbers', margin + 2, y + 4);
+      y += 5.5;
+
+      const staffPairs: Array<[string, string, number, number]> = [
+        ['TS', report.agencyStaff.ts, 12, 13],
+        ['TFL', report.agencyStaff.tfl, 13, 13],
+        ['COSS', report.agencyStaff.coss, 15, 13],
+        ['T002', report.agencyStaff.t002, 15, 13],
+        ['Labour', report.agencyStaff.labour, 16, 14],
+        ['PWT-EH', report.agencyStaff.pwtEh, 17, 13],
+        ['Other', report.agencyStaff.other, 14, 15],
+      ]; // total widths: 25+26+28+28+30+30+29 = 196? Wait: let's sum cleanly to 190!
+      const widthsAdjusted: Array<[string, string, number, number]> = [
+        ['TS', report.agencyStaff.ts, 11, 13],
+        ['TFL', report.agencyStaff.tfl, 12, 13],
+        ['COSS', report.agencyStaff.coss, 14, 13],
+        ['T002', report.agencyStaff.t002, 14, 13],
+        ['Labour', report.agencyStaff.labour, 15, 14],
+        ['PWT-EH', report.agencyStaff.pwtEh, 17, 13],
+        ['Other', report.agencyStaff.other, 14, 14],
+      ]; // 24+25+27+27+29+30+28 = 190mm exact!
+      void staffPairs;
+
+      let sx = margin;
+      doc.setFontSize(8);
+      for (const [lbl, val, lw, vw] of widthsAdjusted) {
+        doc.rect(sx, y, lw, 7);
+        doc.rect(sx + lw, y, vw, 7);
+        doc.setFont('helvetica', 'bold');
+        doc.text(lbl, sx + 1.5, y + 4.8);
+        doc.setFont('helvetica', 'normal');
+        doc.text(toPdfSafeText(val || ''), sx + lw + vw / 2, y + 4.8, {
+          align: 'center',
+        });
+        sx += lw + vw;
+      }
+      y += 7;
+    }
+
+    // Row 14: Quantities installed during shift
+    {
+      const pairCount = Math.max(2, Math.ceil(report.installedQuantities.length / 2));
+      const qColW = [65, 30, 65, 30]; // 190mm exact
+
+      const drawQuantitiesHeader = () => {
+        doc.rect(margin, y, contentW, 8.5);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        const hLines = doc.splitTextToSize(
+          'Quantities installed during shift. Note completed Items only (list serial numbers above in "Tasks" or include on a separate sheet).',
+          contentW - 4
+        );
+        doc.text(hLines, margin + 2, y + 3.6);
+        y += 8.5;
+
+        let qx = margin;
+        ['Item', 'Quantities', 'Item', 'Quantities'].forEach((hdr, i) => {
+          doc.rect(qx, y, qColW[i], 6);
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8);
+          doc.text(hdr, qx + 2, y + 4.2);
+          qx += qColW[i];
+        });
+        y += 6;
+      };
+
+      y = ensurePageSpace(y, 24);
+      drawQuantitiesHeader();
+
+      for (let r = 0; r < pairCount; r++) {
+        const leftItem = report.installedQuantities[r * 2];
+        const rightItem = report.installedQuantities[r * 2 + 1];
+
+        const lNameLines = doc.splitTextToSize(
+          toPdfSafeText(leftItem?.item || ''),
+          qColW[0] - 4
+        );
+        const lQtyLines = doc.splitTextToSize(
+          toPdfSafeText(leftItem?.quantity || ''),
+          qColW[1] - 4
+        );
+        const rNameLines = doc.splitTextToSize(
+          toPdfSafeText(rightItem?.item || ''),
+          qColW[2] - 4
+        );
+        const rQtyLines = doc.splitTextToSize(
+          toPdfSafeText(rightItem?.quantity || ''),
+          qColW[3] - 4
+        );
+        const maxLines = Math.max(
+          lNameLines.length,
+          lQtyLines.length,
+          rNameLines.length,
+          rQtyLines.length,
+          1
+        );
+        const rH = Math.max(6, maxLines * 3.8 + 2.2);
+
+        if (y + rH > footerLimit) {
+          doc.addPage('a4', 'portrait');
+          y = drawShiftHeader();
+          drawQuantitiesHeader();
+        }
+
+        let qx = margin;
+        doc.rect(qx, y, qColW[0], rH);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.text(lNameLines, qx + 2, y + 4.2);
+        qx += qColW[0];
+
+        doc.rect(qx, y, qColW[1], rH);
+        doc.text(lQtyLines, qx + 2, y + 4.2);
+        qx += qColW[1];
+
+        doc.rect(qx, y, qColW[2], rH);
+        doc.text(rNameLines, qx + 2, y + 4.2);
+        qx += qColW[2];
+
+        doc.rect(qx, y, qColW[3], rH);
+        doc.text(rQtyLines, qx + 2, y + 4.2);
+
+        y += rH;
+      }
+    }
+
+    // ================= PAGE 2 =================
+    doc.addPage('a4', 'portrait');
+    y = drawShiftHeader();
+
+    // SHEQ Check List Table
+    {
+      const sCols = [11, 134, 15, 15, 15]; // sum = 190mm
+      const hdrH = 7;
+      let sx = margin;
+      ['Item', 'SHEQ Check List', 'Yes', 'No', 'N/A'].forEach((lbl, idx) => {
+        doc.rect(sx, y, sCols[idx], hdrH);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.5);
+        doc.text(lbl, sx + sCols[idx] / 2, y + 4.8, { align: 'center' });
+        sx += sCols[idx];
+      });
+      y += hdrH;
+
+      const sheqRows: Array<{ num: string; question: string; answer: ShiftReport['sheq']['q1Briefing'] }> = [
+        {
+          num: '1',
+          question: 'Have all personnel received a Pre-Shift Briefing and signed the register? *',
+          answer: report.sheq.q1Briefing,
+        },
+        {
+          num: '2',
+          question: 'Have the relevant work areas been left tidy and fit for purpose? *',
+          answer: report.sheq.q2Tidy,
+        },
+        {
+          num: '3',
+          question: 'Quality issues/observations? *',
+          answer: report.sheq.q3QualityIssues,
+        },
+        {
+          num: '4',
+          question: 'Health & Safety issues/observations/near miss? *',
+          answer: report.sheq.q4HealthSafetyIssues,
+        },
+        {
+          num: '5',
+          question: 'Environmental issues/observations/near miss? *',
+          answer: report.sheq.q5EnvironmentalIssues,
+        },
+      ];
+
+      sheqRows.forEach((row) => {
+        const qH = 6.5;
+        let rx = margin;
+        doc.rect(rx, y, sCols[0], qH);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.5);
+        doc.text(row.num, rx + sCols[0] / 2, y + 4.5, { align: 'center' });
+        rx += sCols[0];
+
+        doc.rect(rx, y, sCols[1], qH);
+        doc.text(row.question, rx + 2, y + 4.5);
+        rx += sCols[1];
+
+        doc.rect(rx, y, sCols[2], qH);
+        if (row.answer === 'yes') drawCheckmark(rx + sCols[2] / 2, y + qH / 2);
+        rx += sCols[2];
+
+        doc.rect(rx, y, sCols[3], qH);
+        if (row.answer === 'no') drawCheckmark(rx + sCols[3] / 2, y + qH / 2);
+        rx += sCols[3];
+
+        doc.rect(rx, y, sCols[4], qH);
+        if (row.answer === 'na') drawCheckmark(rx + sCols[4] / 2, y + qH / 2);
+
+        y += qH;
+      });
+
+      // Details of any issues + Completed by / Sign / Date container
+      const detLines = doc.splitTextToSize(
+        toPdfSafeText(report.sheq.details || ''),
+        contentW - 6
+      );
+      const detH = Math.max(12, 6 + detLines.length * 3.8 + 2);
+      const hasSigImage = Boolean(report.signatureImageDataUrl);
+      const signBoxH = hasSigImage ? 18 : 14;
+      const boxTotalH = detH + signBoxH + 4;
+
+      doc.rect(margin, y, contentW, boxTotalH);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.text(
+        'Details of any issues/observations/near miss identified above',
+        margin + 2,
+        y + 4.8
+      );
+      if (report.sheq.details.trim()) {
+        doc.setFont('helvetica', 'normal');
+        doc.text(detLines, margin + 2, y + 9.4);
+      }
+
+      const signY = y + detH + 1;
+      const signPad = 2.5;
+      const signCols = [68, 52, contentW - signPad * 2 - 120];
+      let sxPos = margin + signPad;
+
+      doc.rect(sxPos, signY, signCols[0], signBoxH);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.text('Completed by:', sxPos + 2, signY + 4.5);
+      doc.setFont('helvetica', 'normal');
+      doc.text(
+        doc.splitTextToSize(toPdfSafeText(report.completedBy || ''), signCols[0] - 4),
+        sxPos + 2,
+        signY + 9.5
+      );
+      sxPos += signCols[0];
+
+      doc.rect(sxPos, signY, signCols[1], signBoxH);
+      doc.setFont('helvetica', 'bold');
+      doc.text('Sign:', sxPos + 2, signY + 4.5);
+      if (report.signatureImageDataUrl) {
+        const hasTypedSign = Boolean(report.sign && report.sign.trim());
+        const sigTop = signY + 5.2;
+        const sigBottom = hasTypedSign ? signY + signBoxH - 4.3 : signY + signBoxH - 1.4;
+        const availW = signCols[1] - 4;
+        const availH = Math.max(4, sigBottom - sigTop);
+        const natSize = await getImageNaturalSize(report.signatureImageDataUrl);
+        const sigFmt = report.signatureImageDataUrl.startsWith('data:image/png')
+          ? 'PNG'
+          : 'JPEG';
+        let drawW = availW;
+        let drawH = availH;
+        if (natSize) {
+          const aspect = natSize.width / natSize.height;
+          if (availW / availH > aspect) {
+            drawH = availH;
+            drawW = drawH * aspect;
+          } else {
+            drawW = availW;
+            drawH = drawW / aspect;
+          }
+        }
+        const dx = sxPos + 2 + (availW - drawW) / 2;
+        const dy = sigTop + (availH - drawH) / 2;
+        try {
+          doc.addImage(report.signatureImageDataUrl, sigFmt, dx, dy, drawW, drawH);
+        } catch {
+          // Ignore unreadable signature image safely
+        }
+        if (hasTypedSign) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.5);
+          doc.setTextColor(71, 85, 105);
+          doc.text(
+            toPdfSafeText(report.sign.trim()),
+            sxPos + signCols[1] / 2,
+            signY + signBoxH - 1.5,
+            { align: 'center', maxWidth: signCols[1] - 4 }
+          );
+          doc.setTextColor(15, 23, 42);
+        }
+      } else {
+        doc.setFont('helvetica', 'normal');
+        doc.text(
+          doc.splitTextToSize(toPdfSafeText(report.sign || ''), signCols[1] - 4),
+          sxPos + 2,
+          signY + 9.5
+        );
+      }
+      sxPos += signCols[1];
+
+      doc.rect(sxPos, signY, signCols[2], signBoxH);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.text('Date:', sxPos + 2, signY + 4.5);
+      doc.setFont('helvetica', 'normal');
+      doc.text(
+        toPdfSafeText(formatShiftDateForPdf(report.signDate || report.date)),
+        sxPos + 2,
+        signY + 9.5
+      );
+
+      y += boxTotalH + 6;
+    }
+
+    // Picture records
+    const drawPictureRecordsHeading = (cont = false) => {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10);
+      doc.setTextColor(15, 23, 42);
+      doc.text(cont ? 'Picture records (continued)' : 'Picture records', pageW / 2, y, {
+        align: 'center',
+      });
+      y += 4;
+    };
+
+    drawPictureRecordsHeading(false);
+
+    const cardW = contentW / 2; // 95mm each, touching center line matching template
+    const imgBoxPad = 4.5;
+    const defaultImgAreaH = 104;
+    const captionAreaH = 14;
+
+    if (report.photos.length === 0) {
+      const cardH = defaultImgAreaH + captionAreaH;
+      for (let c = 0; c < 2; c++) {
+        const cx = margin + c * cardW;
+        doc.setDrawColor(51, 65, 85);
+        doc.rect(cx, y, cardW, defaultImgAreaH);
+        doc.setFillColor(232, 240, 250);
+        doc.rect(
+          cx + imgBoxPad,
+          y + imgBoxPad,
+          cardW - imgBoxPad * 2,
+          defaultImgAreaH - imgBoxPad * 2,
+          'F'
+        );
+        doc.rect(cx, y + defaultImgAreaH, cardW, captionAreaH);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        doc.setTextColor(148, 163, 184);
+        doc.text('No photo attached', cx + cardW / 2, y + defaultImgAreaH + 8.2, {
+          align: 'center',
+        });
+      }
+      void cardH;
+    } else {
+      for (let i = 0; i < report.photos.length; i += 2) {
+        const leftPhoto = report.photos[i];
+        const rightPhoto = report.photos[i + 1];
+
+        const leftCapLines = doc.splitTextToSize(
+          toPdfSafeText(leftPhoto.caption?.trim() || `Photo ${i + 1}`),
+          cardW - 6
+        );
+        const rightCapLines = rightPhoto
+          ? doc.splitTextToSize(
+              toPdfSafeText(rightPhoto.caption?.trim() || `Photo ${i + 2}`),
+              cardW - 6
+            )
+          : [];
+
+        const capH = Math.max(
+          13,
+          Math.max(leftCapLines.length, rightCapLines.length) * 4 + 5
+        );
+        const availOnPage = footerLimit - y - capH;
+        const imgAreaH =
+          i === 0 ? Math.min(defaultImgAreaH, Math.max(75, availOnPage)) : 96;
+
+        if (y + imgAreaH + capH > footerLimit) {
+          doc.addPage('a4', 'portrait');
+          y = drawShiftHeader();
+          drawPictureRecordsHeading(true);
+        }
+
+        const pair: Array<{ photo?: CompressedPhoto; capLines: string[]; colIdx: number }> = [
+          { photo: leftPhoto, capLines: leftCapLines, colIdx: 0 },
+          { photo: rightPhoto, capLines: rightCapLines, colIdx: 1 },
+        ];
+
+        for (const slot of pair) {
+          const cx = margin + slot.colIdx * cardW;
+          doc.setDrawColor(51, 65, 85);
+          doc.rect(cx, y, cardW, imgAreaH);
+          doc.rect(cx, y + imgAreaH, cardW, capH);
+
+          const innerW = cardW - imgBoxPad * 2;
+          const innerH = imgAreaH - imgBoxPad * 2;
+
+          if (slot.photo) {
+            doc.setFillColor(248, 250, 252);
+            doc.rect(cx + imgBoxPad, y + imgBoxPad, innerW, innerH, 'F');
+            const natSize = await getImageNaturalSize(slot.photo.dataUrl);
+            const imgFmt = slot.photo.dataUrl.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+
+            let drawW = innerW;
+            let drawH = innerH;
+            if (natSize) {
+              const aspect = natSize.width / natSize.height;
+              if (innerW / innerH > aspect) {
+                drawH = innerH;
+                drawW = drawH * aspect;
+              } else {
+                drawW = innerW;
+                drawH = drawW / aspect;
+              }
+            }
+            const dx = cx + imgBoxPad + (innerW - drawW) / 2;
+            const dy = y + imgBoxPad + (innerH - drawH) / 2;
+            try {
+              doc.addImage(slot.photo.dataUrl, imgFmt, dx, dy, drawW, drawH);
+            } catch {
+              // Skip unreadable image safely
+            }
+
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(8.5);
+            doc.setTextColor(15, 23, 42);
+            doc.text(slot.capLines, cx + cardW / 2, y + imgAreaH + 5.8, {
+              align: 'center',
+            });
+          } else {
+            doc.setFillColor(241, 245, 249);
+            doc.rect(cx + imgBoxPad, y + imgBoxPad, innerW, innerH, 'F');
+          }
+        }
+
+        y += imgAreaH + capH + 4;
+      }
+    }
+
+    addFooterToAllPages();
+    return new Uint8Array(doc.output('arraybuffer'));
+}
+
+export async function exportShiftReportPdf(
+  report: ShiftReport,
+  filename: string
+): Promise<ExportResult> {
+  try {
+    const pdfBytes = await buildShiftReportPdfBytes(report);
+    return saveOrShareFile(pdfBytes, filename, 'application/pdf', {
+      category: 'shift_report',
+      projectName: report.siteName || undefined,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Shift Report PDF export failed.',
+    };
+  }
+}
+
+export async function exportTellTaleReportPdf(params: {
+  projectName: string;
+  client?: string;
+  gauge: TellTaleCrackMeter;
+  annotatedPreviewDataUrl?: string | null;
+  latestReading?: TellTaleReading | null;
+  filename: string;
+}): Promise<ExportResult> {
+  try {
+    const { projectName, client, gauge, annotatedPreviewDataUrl, filename } = params;
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const margin = 12;
+    const contentW = pageW - margin * 2;
+    const footerLimit = pageH - 14;
+    let y = 14;
+
+    const addFooterToAllPages = () => {
+      const totalPages = doc.getNumberOfPages();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setDrawColor(226, 232, 240);
+        doc.line(margin, pageH - 10, pageW - margin, pageH - 10);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(
+          toPdfSafeText(`Geotechnical Installation Tool | Tell-Tale Crack Meter: ${gauge.refNo}`),
+          margin,
+          pageH - 6
+        );
+        doc.text(`Page ${p} of ${totalPages}`, pageW - margin, pageH - 6, {
+          align: 'right',
+        });
+      }
+    };
+
+    // Header Banner
+    doc.setFillColor(15, 23, 42);
+    doc.rect(margin, y, contentW, 18, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(255, 255, 255);
+    doc.text(toPdfSafeText('Tell-Tale Crack Meter Inspection Report'), margin + 4, y + 7.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(203, 213, 225);
+    doc.text(
+      toPdfSafeText(`Gauge: ${gauge.refNo} | Project: ${projectName}${client ? ` (${client})` : ''}`),
+      margin + 4,
+      y + 13.5
+    );
+    y += 23;
+
+    // Metadata strip
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.rect(margin, y, contentW, 14, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(51, 65, 85);
+    doc.text('Location:', margin + 3, y + 5.2);
+    doc.text('Model / Grid:', margin + 3, y + 10.6);
+    doc.text('Tick Scale:', margin + contentW * 0.56, y + 5.2);
+    doc.text('Saved Scans:', margin + contentW * 0.56, y + 10.6);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(15, 23, 42);
+    doc.text(toPdfSafeText(gauge.location || '-'), margin + 22, y + 5.2);
+    doc.text(
+      toPdfSafeText(
+        gauge.modelName ||
+          `Avongard (+/-${gauge.horizontalHalfSpanMm}mm H, +/-${gauge.verticalHalfSpanMm}mm V)`
+      ),
+      margin + 25,
+      y + 10.6
+    );
+    doc.text(`${gauge.tickSpacingMm.toFixed(2)} mm`, margin + contentW * 0.56 + 22, y + 5.2);
+    doc.text(String(gauge.readings.length), margin + contentW * 0.56 + 24, y + 10.6);
+    y += 19;
+
+    const sorted = [...gauge.readings].sort(
+      (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+    );
+    const baseline =
+      sorted.find((r) => r.id === gauge.baselineReadingId) ?? sorted[0] ?? null;
+    const latest = params.latestReading ?? sorted[sorted.length - 1] ?? null;
+
+    const fmtMm = (v: number | null | undefined) =>
+      v !== null && v !== undefined && Number.isFinite(v)
+        ? `${v >= 0 ? '+' : ''}${v.toFixed(2)} mm`
+        : '-';
+
+    // 4-Edge Inspection Summary Boxes (Latest or Active Scan)
+    if (latest) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(15, 23, 42);
+      doc.text(
+        toPdfSafeText(`1. Latest Inspection Reading (${formatDateTimeShort(latest.timestamp)})`),
+        margin,
+        y
+      );
+      y += 4;
+
+      const boxGap = 3;
+      const boxW = (contentW - boxGap * 3) / 4;
+      const cards = [
+        { label: 'Top (Horiz X)', val: fmtMm(latest.topMm) },
+        { label: 'Bottom (Horiz X)', val: fmtMm(latest.bottomMm) },
+        { label: 'Left (Vert Y)', val: fmtMm(latest.leftMm) },
+        { label: 'Right (Vert Y)', val: fmtMm(latest.rightMm) },
+      ];
+      cards.forEach((c, idx) => {
+        const bx = margin + idx * (boxW + boxGap);
+        doc.setFillColor(240, 249, 255);
+        doc.setDrawColor(186, 230, 253);
+        doc.rect(bx, y, boxW, 13.5, 'FD');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(3, 105, 161);
+        doc.text(toPdfSafeText(c.label), bx + 2.5, y + 4.8);
+        doc.setFontSize(10);
+        doc.setTextColor(15, 23, 42);
+        doc.text(toPdfSafeText(c.val), bx + 2.5, y + 10.8);
+      });
+      y += 17;
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.2);
+      doc.setTextColor(51, 65, 85);
+      doc.text(
+        toPdfSafeText(
+          `Mean X Opening: ${fmtMm(latest.meanHorizontalMm)}   |   Mean Y Shear: ${fmtMm(
+            latest.meanVerticalMm
+          )}   |   Rotational Skew |Top-Bot|: ${
+            latest.rotationSkewMm !== null ? `${latest.rotationSkewMm.toFixed(2)} mm` : '-'
+          }`
+        ),
+        margin,
+        y
+      );
+      y += 6;
+    }
+
+    // Annotated Scan Photo
+    const photoUrl = annotatedPreviewDataUrl || latest?.photoDataUrl || null;
+    if (photoUrl) {
+      const nat = await getImageNaturalSize(photoUrl);
+      const maxImgH = 74;
+      let drawW = contentW;
+      let drawH = nat ? drawW / (nat.width / Math.max(1, nat.height)) : 56;
+      if (drawH > maxImgH) {
+        drawH = maxImgH;
+        if (nat) drawW = drawH * (nat.width / Math.max(1, nat.height));
+      }
+      if (y + drawH + 10 > footerLimit) {
+        doc.addPage('a4', 'portrait');
+        y = 14;
+      }
+      const dx = margin + (contentW - drawW) / 2;
+      doc.setDrawColor(203, 213, 225);
+      doc.rect(dx - 0.5, y - 0.5, drawW + 1, drawH + 1);
+      const fmt = photoUrl.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+      try {
+        doc.addImage(photoUrl, fmt, dx, y, drawW, drawH);
+      } catch {
+        // ignore invalid image
+      }
+      y += drawH + 8;
+    }
+
+    // Readings History Table
+    if (y + 20 > footerLimit) {
+      doc.addPage('a4', 'portrait');
+      y = 14;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text(toPdfSafeText(`2. Chronological Readings Log (${sorted.length})`), margin, y);
+    y += 4.5;
+
+    const cols = [
+      { label: 'Date & Time', w: 30, align: 'left' as const },
+      { label: 'Top', w: 16, align: 'right' as const },
+      { label: 'Bottom', w: 16, align: 'right' as const },
+      { label: 'Left', w: 16, align: 'right' as const },
+      { label: 'Right', w: 16, align: 'right' as const },
+      { label: 'Mean X', w: 17, align: 'right' as const },
+      { label: 'Mean Y', w: 17, align: 'right' as const },
+      { label: 'dX Base', w: 16, align: 'right' as const },
+      { label: 'dY Base', w: 16, align: 'right' as const },
+      { label: 'Mode', w: contentW - 160, align: 'left' as const },
+    ];
+
+    const drawHeader = () => {
+      doc.setFillColor(226, 232, 240);
+      doc.rect(margin, y, contentW, 6.2, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.4);
+      doc.setTextColor(30, 41, 59);
+      let cx = margin;
+      for (const col of cols) {
+        const tx = col.align === 'right' ? cx + col.w - 1.5 : cx + 1.5;
+        doc.text(col.label, tx, y + 4.3, { align: col.align });
+        cx += col.w;
+      }
+      y += 6.5;
+    };
+
+    drawHeader();
+
+    const shortNum = (v: number | null) =>
+      v !== null && Number.isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(2)}` : '-';
+
+    sorted.forEach((r, idx) => {
+      if (y + 6.5 > footerLimit) {
+        doc.addPage('a4', 'portrait');
+        y = 14;
+        drawHeader();
+      }
+      if (idx % 2 === 1) {
+        doc.setFillColor(248, 250, 252);
+        doc.rect(margin, y - 0.3, contentW, 5.8, 'F');
+      }
+      const dxB =
+        baseline && baseline.meanHorizontalMm !== null && r.meanHorizontalMm !== null
+          ? r.meanHorizontalMm - baseline.meanHorizontalMm
+          : null;
+      const dyB =
+        baseline && baseline.meanVerticalMm !== null && r.meanVerticalMm !== null
+          ? r.meanVerticalMm - baseline.meanVerticalMm
+          : null;
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.4);
+      doc.setTextColor(15, 23, 42);
+      const vals = [
+        toPdfSafeText(formatDateTimeShort(r.timestamp)),
+        shortNum(r.topMm),
+        shortNum(r.bottomMm),
+        shortNum(r.leftMm),
+        shortNum(r.rightMm),
+        shortNum(r.meanHorizontalMm),
+        shortNum(r.meanVerticalMm),
+        shortNum(dxB),
+        shortNum(dyB),
+        r.scanMode,
+      ];
+      let cx = margin;
+      cols.forEach((col, cIdx) => {
+        const tx = col.align === 'right' ? cx + col.w - 1.5 : cx + 1.5;
+        doc.text(vals[cIdx], tx, y + 3.8, { align: col.align });
+        cx += col.w;
+      });
+      y += 5.8;
+    });
+
+    addFooterToAllPages();
+    const pdfBytes = new Uint8Array(doc.output('arraybuffer'));
+    return saveOrShareFile(pdfBytes, filename, 'application/pdf', {
+      category: 'other',
+      projectName,
+      boreholeName: gauge.refNo,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Tell-Tale Report PDF export failed.',
+    };
+  }
+}
+

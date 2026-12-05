@@ -1,0 +1,73 @@
+name: Build & Publish Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'Version to build (e.g. 1.19.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install web dependencies and build dist
+        run: |
+          npm install
+          npm run build
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install
+
+      - name: Configure GitHub auto-update repository & version
+        shell: pwsh
+        run: |
+          $parts = $env:GITHUB_REPOSITORY.Split('/')
+          $owner = $parts[0]
+          $repo = $parts[1]
+
+          $ymlPath = "desktop/electron-builder.yml"
+          $yml = Get-Content $ymlPath -Raw
+          $yml = $yml -replace 'owner:\s*.*', "owner: $owner"
+          $yml = $yml -replace 'repo:\s*.*', "repo: $repo"
+          Set-Content $ymlPath $yml -Encoding UTF8
+
+          $tagVersion = ""
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -match '^v?(\d+\.\d+(\.\d+)?)') {
+            $tagVersion = $Matches[1]
+          } elseif ("${{ github.event.inputs.release_version }}" -ne "") {
+            $tagVersion = "${{ github.event.inputs.release_version }}"
+          }
+
+          if ($tagVersion -ne "") {
+            $segments = $tagVersion.Split('.')
+            while ($segments.Count -lt 3) { $segments += "0" }
+            $semver = "$($segments[0]).$($segments[1]).$($segments[2])"
+            $pkgPath = "desktop/package.json"
+            $pkg = Get-Content $pkgPath -Raw | ConvertFrom-Json
+            $pkg.version = $semver
+            $pkg | ConvertTo-Json -Depth 10 | Set-Content $pkgPath -Encoding UTF8
+          }
+
+      - name: Build & publish Windows NSIS installer + latest.yml
+        working-directory: desktop
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win --config electron-builder.yml --publish always

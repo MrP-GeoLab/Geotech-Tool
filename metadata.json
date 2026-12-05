@@ -1,0 +1,6 @@
+{
+  "name": "GeoPulse Extensometer",
+  "description": "Manual and voice-assisted magnetic extensometer field reading, delta tracking, Excel import/export, and cross-device backup application.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": []
+}

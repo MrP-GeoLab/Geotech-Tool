@@ -1,0 +1,25 @@
+# Windows build output
+release-windows/
+
+# Dependencies
+node_modules/
+
+# Temporary files
+*.log
+.DS_Store
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+
+dist/
+
+
+# Nested repository - excluded from main project
+Geotech-Tool/
+
+
+# Google AI Studio temporary files
+.aistudio/
+

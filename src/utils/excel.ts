@@ -1,0 +1,1757 @@
+import * as XLSX from 'xlsx';
+import {
+  Borehole,
+  DeltaUnit,
+  MagnetReading,
+  Project,
+  ReadingSession,
+  ReadingUnit,
+  TellTaleCrackMeter,
+  VwpInstallationData,
+  VwpSensorEntry,
+} from '../types/extensometer';
+import {
+  computeGroutSummary,
+  computePointDelta,
+  computeSessionOffsets,
+  computeVwpHeadMh2o,
+  digitsToHz,
+  findMagnetValue,
+  formatDateTimeShort,
+  formatDelta,
+  getAdjustedPointValue,
+  getUnifiedMagnetLabels,
+  hzToDigits,
+  isReadingsBorehole,
+  isVwpBorehole,
+  resolveDiaryEntryMaterials,
+  resolveVwpInitialReading,
+  resolveVwpInstallationType,
+  resolveVwpZoneInterval,
+  roundPrecision,
+  sortReadingsChronologically,
+  toLocalDateTimeInputValue,
+} from './calculations';
+import { ExportResult, saveOrShareFile } from './fileExport';
+
+function sanitizeSheetName(name: string): string {
+  const cleaned = name.replace(/[\\/?*[\]:]/g, '-').trim();
+  return (cleaned || 'Borehole').slice(0, 31);
+}
+
+function buildBoreholeSheetData(
+  project: Project,
+  borehole: Borehole,
+  deltaUnit: DeltaUnit
+): { readingsRows: (string | number | null)[][]; deltaRows: (string | number | null)[][] } {
+  const sorted = sortReadingsChronologically(borehole.readings);
+  const offsets = computeSessionOffsets(sorted);
+  const magnetLabels = getUnifiedMagnetLabels(sorted);
+  const hasAnyCasing = sorted.some((r) => r.casingDepth !== null);
+  const hasAnyDatum = sorted.some((r) => (r.datum ?? null) !== null);
+  const hasAnyAdjustment = sorted.some(
+    (r) => r.casingAdjustment && r.casingAdjustment.type !== 'none'
+  );
+
+  const headerTimestamps = sorted.map((r) =>
+    r.timestamp.includes('T') ? r.timestamp.replace('T', ' ') : r.timestamp
+  );
+
+  const readingsRows: (string | number | null)[][] = [
+    ['Project', project.name],
+    ['Borehole', borehole.name],
+    ['Location', borehole.location || ''],
+    ['Unit', project.unit],
+    [],
+    [
+      'Point',
+      ...headerTimestamps,
+      `Latest Δ Prev (${deltaUnit === 'mm' ? (project.unit === 'm' ? 'mm' : 'in') : project.unit})`,
+      `Cumulative Δ Base (${deltaUnit === 'mm' ? (project.unit === 'm' ? 'mm' : 'in') : project.unit})`,
+    ],
+  ];
+
+  if (hasAnyAdjustment) {
+    readingsRows.push([
+      'Casing Ext/Red',
+      ...sorted.map((r) => {
+        const info = offsets.get(r.id);
+        if (!info || info.type === 'none') {
+          return info && Math.abs(info.cumulativeOffset) > 1e-6
+            ? `Offset ${info.cumulativeOffset > 0 ? '+' : ''}${info.cumulativeOffset.toFixed(3)}`
+            : '';
+        }
+        return info.type === 'extension'
+          ? `Extended +${info.eventAmount.toFixed(3)} ${project.unit}`
+          : `Reduced -${info.eventAmount.toFixed(3)} ${project.unit}`;
+      }),
+      '',
+      '',
+    ]);
+  }
+
+  const deltaRows: (string | number | null)[][] = [
+    ['Project', project.name],
+    ['Borehole', borehole.name],
+    ['Delta Unit', deltaUnit === 'mm' ? (project.unit === 'm' ? 'mm' : 'in') : project.unit],
+    [],
+    ['Point', ...headerTimestamps.map((t) => `${t} (Δ Prev)`)],
+  ];
+
+  const getRaw = (getter: (r: ReadingSession) => number | null, r: ReadingSession) => getter(r);
+  const getAdj = (getter: (r: ReadingSession) => number | null, r: ReadingSession) => {
+    const off = offsets.get(r.id)?.cumulativeOffset ?? 0;
+    return getAdjustedPointValue(getter(r), off);
+  };
+
+  const pushPointRow = (
+    label: string,
+    getter: (r: ReadingSession) => number | null
+  ) => {
+    const values = sorted.map((r) => {
+      const v = getRaw(getter, r);
+      return v !== null ? roundPrecision(v, 4) : '';
+    });
+
+    let latestDeltaPrevText = '';
+    let latestDeltaBaseText = '';
+    if (sorted.length >= 2) {
+      const last = getAdj(getter, sorted[sorted.length - 1]);
+      const prev = getAdj(getter, sorted[sorted.length - 2]);
+      const base = getAdj(getter, sorted[0]);
+      const d = computePointDelta(last, prev, base);
+      latestDeltaPrevText =
+        d.deltaPrev !== null ? formatDelta(d.deltaPrev, project.unit, deltaUnit) : '';
+      latestDeltaBaseText =
+        d.deltaBase !== null ? formatDelta(d.deltaBase, project.unit, deltaUnit) : '';
+    }
+
+    readingsRows.push([label, ...values, latestDeltaPrevText, latestDeltaBaseText]);
+
+    if (hasAnyAdjustment) {
+      readingsRows.push([
+        `${label} (Adj incl. Ext/Red)`,
+        ...sorted.map((r) => {
+          const adjVal = getAdj(getter, r);
+          return adjVal !== null ? roundPrecision(adjVal, 4) : '';
+        }),
+        '',
+        '',
+      ]);
+    }
+
+    const deltaValues = sorted.map((r, idx) => {
+      if (idx === 0) return 'Baseline';
+      const cur = getAdj(getter, r);
+      const prv = getAdj(getter, sorted[idx - 1]);
+      const d = computePointDelta(cur, prv, null);
+      if (d.deltaPrev === null) return '';
+      if (deltaUnit === 'mm' && project.unit === 'm') {
+        return roundPrecision(d.deltaPrev * 1000, 1);
+      }
+      if (deltaUnit === 'mm' && project.unit === 'ft') {
+        return roundPrecision(d.deltaPrev * 12, 2);
+      }
+      return roundPrecision(d.deltaPrev, 4);
+    });
+    deltaRows.push([label, ...deltaValues]);
+  };
+
+  if (hasAnyCasing) {
+    pushPointRow('Casing Depth', (r) => r.casingDepth);
+  }
+
+  if (hasAnyDatum) {
+    pushPointRow('Datum', (r) => r.datum ?? null);
+  }
+
+  for (const label of magnetLabels) {
+    pushPointRow(label, (r) => findMagnetValue(r, label));
+  }
+
+  if (sorted.some((r) => Boolean(r.notes))) {
+    readingsRows.push([
+      'Comments',
+      ...sorted.map((r) => r.notes || ''),
+      '',
+      '',
+    ]);
+  }
+
+  return { readingsRows, deltaRows };
+}
+
+const XLSX_MIME =
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+function workbookToUint8Array(wb: XLSX.WorkBook): Uint8Array {
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+  return new Uint8Array(out);
+}
+
+export async function exportBoreholeToExcel(
+  project: Project,
+  borehole: Borehole,
+  deltaUnit: DeltaUnit = 'mm'
+): Promise<ExportResult> {
+  const wb = XLSX.utils.book_new();
+  const { readingsRows, deltaRows } = buildBoreholeSheetData(
+    project,
+    borehole,
+    deltaUnit
+  );
+
+  const wsReadings = XLSX.utils.aoa_to_sheet(readingsRows);
+  wsReadings['!cols'] = [
+    { wch: 22 },
+    ...Array(Math.max(borehole.readings.length + 2, 4)).fill({ wch: 18 }),
+  ];
+  XLSX.utils.book_append_sheet(
+    wb,
+    wsReadings,
+    sanitizeSheetName(`${borehole.name} Readings`)
+  );
+
+  const wsDeltas = XLSX.utils.aoa_to_sheet(deltaRows);
+  wsDeltas['!cols'] = [
+    { wch: 22 },
+    ...Array(Math.max(borehole.readings.length, 3)).fill({ wch: 18 }),
+  ];
+  XLSX.utils.book_append_sheet(wb, wsDeltas, sanitizeSheetName(`${borehole.name} Deltas`));
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const safeName = `${project.name}-${borehole.name}-${dateTag}`
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/_+/g, '_');
+  return saveOrShareFile(workbookToUint8Array(wb), `${safeName}.xlsx`, XLSX_MIME, {
+    category: 'excel',
+    projectId: project.id,
+    projectName: project.name,
+    boreholeName: borehole.name,
+  });
+}
+
+type ExcelCell = string | number | null;
+
+function buildVwpExportSheets(
+  project: Project,
+  boreholeName: string,
+  vwp: VwpInstallationData,
+  location?: string
+): {
+  overviewRows: ExcelCell[][];
+  piezometerRows: ExcelCell[][];
+  groutDiaryRows: ExcelCell[][];
+  combinedRows: ExcelCell[][];
+} {
+  const unit = project.unit;
+  const bglLabel = unit === 'm' ? 'mBGL' : 'ftBGL';
+  const elevLabel = unit === 'm' ? 'mAOD' : 'ftAOD';
+  const depthMode = vwp.depthInputMode ?? 'bgl';
+
+  const hasGl =
+    vwp.groundLevelMaod !== null &&
+    vwp.groundLevelMaod !== undefined &&
+    Number.isFinite(vwp.groundLevelMaod);
+  const glVal = hasGl ? (vwp.groundLevelMaod as number) : null;
+  const tocStickup = vwp.tocAboveGl ?? 0;
+  const tocMaod = glVal !== null ? roundPrecision(glVal + tocStickup, 3) : null;
+  const tocBglNum =
+    Math.abs(tocStickup) < 0.0005 ? 0 : roundPrecision(-tocStickup, 3);
+
+  const effectiveBoreholeDepth =
+    vwp.boreholeDepth !== null && vwp.boreholeDepth !== undefined
+      ? vwp.boreholeDepth
+      : depthMode === 'maod' &&
+          glVal !== null &&
+          vwp.boreholeBaseMaod !== null &&
+          vwp.boreholeBaseMaod !== undefined
+        ? roundPrecision(Math.max(0, glVal - vwp.boreholeBaseMaod), 3)
+        : null;
+
+  const effectiveBaseMaod =
+    glVal !== null && effectiveBoreholeDepth !== null
+      ? roundPrecision(glVal - effectiveBoreholeDepth, 3)
+      : vwp.boreholeBaseMaod ?? null;
+
+  const baseDepthBgl = vwp.casingBottomDepth ?? effectiveBoreholeDepth;
+
+  // Bottom-up sensor placement & spacing
+  interface ResolvedSpacing {
+    sensor: VwpSensorEntry;
+    origIndex: number;
+    tipDepthBgl: number | null;
+    maod: number | null;
+    fromToc: number | null;
+    fromBase: number | null;
+    spacingFromPrev: number | null;
+    prevLabel: string;
+  }
+
+  const withDepth = vwp.sensors.map((sensor, origIndex) => {
+    const resolvedTip =
+      sensor.tipDepthBgl !== null && sensor.tipDepthBgl !== undefined
+        ? sensor.tipDepthBgl
+        : depthMode === 'maod' &&
+            glVal !== null &&
+            sensor.tipElevationMaod !== null &&
+            sensor.tipElevationMaod !== undefined
+          ? roundPrecision(Math.max(0, glVal - sensor.tipElevationMaod), 3)
+          : null;
+    return { sensor, origIndex, tipDepthBgl: resolvedTip };
+  });
+
+  const placed = withDepth
+    .filter(
+      (x): x is { sensor: VwpSensorEntry; origIndex: number; tipDepthBgl: number } =>
+        x.tipDepthBgl !== null
+    )
+    .sort((a, b) => {
+      if (Math.abs(b.tipDepthBgl - a.tipDepthBgl) > 1e-6) {
+        return b.tipDepthBgl - a.tipDepthBgl;
+      }
+      return a.origIndex - b.origIndex;
+    });
+
+  const unplaced = withDepth.filter((x) => x.tipDepthBgl === null);
+
+  let prevDepth: number | null = baseDepthBgl;
+  let prevLbl = 'Bottom of Casing';
+
+  const resolvedSpacings: ResolvedSpacing[] = placed.map((item) => {
+    const fromToc = roundPrecision(item.tipDepthBgl + tocStickup, 3);
+    const fromBase =
+      baseDepthBgl !== null
+        ? roundPrecision(baseDepthBgl - item.tipDepthBgl, 3)
+        : null;
+    const spacingFromPrev =
+      prevDepth !== null ? roundPrecision(prevDepth - item.tipDepthBgl, 3) : null;
+    const maod =
+      glVal !== null
+        ? roundPrecision(glVal - item.tipDepthBgl, 3)
+        : item.sensor.tipElevationMaod ?? null;
+
+    const out: ResolvedSpacing = {
+      sensor: item.sensor,
+      origIndex: item.origIndex,
+      tipDepthBgl: item.tipDepthBgl,
+      maod,
+      fromToc,
+      fromBase,
+      spacingFromPrev,
+      prevLabel: prevLbl,
+    };
+    prevDepth = item.tipDepthBgl;
+    prevLbl = item.sensor.label || `VWP-${item.origIndex + 1}`;
+    return out;
+  });
+
+  unplaced.forEach((item) => {
+    resolvedSpacings.push({
+      sensor: item.sensor,
+      origIndex: item.origIndex,
+      tipDepthBgl: null,
+      maod: item.sensor.tipElevationMaod ?? null,
+      fromToc: null,
+      fromBase: null,
+      spacingFromPrev: null,
+      prevLabel: 'Bottom of Casing',
+    });
+  });
+
+  const spacingById = new Map<string, ResolvedSpacing>(
+    resolvedSpacings.map((sp) => [sp.sensor.id, sp])
+  );
+  const placedSpacings = resolvedSpacings.filter(
+    (sp): sp is ResolvedSpacing & { tipDepthBgl: number } => sp.tipDepthBgl !== null
+  );
+  const highestPlaced =
+    placedSpacings.length > 0 ? placedSpacings[placedSpacings.length - 1] : null;
+
+  // ---------- Sheet 1: Overview, Elevations, Strata & Photos ----------
+  const overviewRows: ExcelCell[][] = [
+    ['Geotechnical Installation Tool — VWP Installation Export'],
+    ['Project', project.name],
+    ['Client', project.client || ''],
+    ['Borehole', boreholeName],
+    ['Location', location || ''],
+    ['Unit', `${unit} (${bglLabel} / ${elevLabel})`],
+    [
+      'Installation Date & Time',
+      vwp.installationDate ? formatDateTimeShort(vwp.installationDate) : '',
+    ],
+    [
+      'Depth Input Mode',
+      depthMode === 'maod' ? `Elevation (${elevLabel})` : `Depth (${bglLabel})`,
+    ],
+    [`Borehole Depth (${bglLabel})`, effectiveBoreholeDepth],
+    [`Borehole Base Elevation (${elevLabel})`, effectiveBaseMaod],
+    [`Ground Level (${elevLabel})`, glVal],
+    [`Casing Bottom Depth (${bglLabel})`, vwp.casingBottomDepth ?? null],
+    [`Headworks Stick-up (${unit})`, tocStickup],
+    [`Headworks / TOC Depth (${bglLabel})`, tocBglNum],
+    [`Headworks / TOC Elevation (${elevLabel})`, tocMaod],
+    ['Coordinates Format', vwp.coordinateMode || 'en'],
+    ['Easting (E)', vwp.easting || ''],
+    ['Northing (N)', vwp.northing || ''],
+    ['Latitude', vwp.latitude || ''],
+    ['Longitude', vwp.longitude || ''],
+    [
+      'What3Words',
+      vwp.what3words ? `///${vwp.what3words.replace(/^\/+/, '')}` : '',
+    ],
+    ['Installation Notes', vwp.notes || ''],
+    ['Last Updated', vwp.updatedAt ? formatDateTimeShort(vwp.updatedAt) : ''],
+    ['Exported', new Date().toLocaleString()],
+    [],
+    [`Calculated Elevations (${bglLabel} & ${elevLabel}) & Piezometer Spacings (Bottom-Up)`],
+    [
+      'Point',
+      bglLabel,
+      elevLabel,
+      `From TOC (${unit})`,
+      `From Base (${unit})`,
+      `Spacing (${unit})`,
+      'Spacing Reference',
+    ],
+  ];
+
+  if (baseDepthBgl !== null) {
+    overviewRows.push([
+      'Bottom of Casing',
+      roundPrecision(baseDepthBgl, 3),
+      glVal !== null ? roundPrecision(glVal - baseDepthBgl, 3) : null,
+      roundPrecision(baseDepthBgl + tocStickup, 3),
+      0,
+      null,
+      '',
+    ]);
+  }
+
+  for (const r of resolvedSpacings) {
+    overviewRows.push([
+      r.sensor.label || `VWP-${r.origIndex + 1}`,
+      r.tipDepthBgl,
+      r.maod,
+      r.fromToc,
+      r.fromBase,
+      r.spacingFromPrev,
+      r.spacingFromPrev !== null ? r.prevLabel : '',
+    ]);
+  }
+
+  overviewRows.push([
+    'Ground Level (GL)',
+    0,
+    glVal,
+    roundPrecision(tocStickup, 3),
+    baseDepthBgl !== null ? roundPrecision(baseDepthBgl, 3) : null,
+    highestPlaced ? roundPrecision(highestPlaced.tipDepthBgl, 3) : null,
+    highestPlaced ? highestPlaced.sensor.label : '',
+  ]);
+  overviewRows.push([
+    'Headworks / TOC',
+    tocBglNum,
+    tocMaod,
+    0,
+    baseDepthBgl !== null ? roundPrecision(baseDepthBgl + tocStickup, 3) : null,
+    roundPrecision(tocStickup, 3),
+    'GL',
+  ]);
+
+  overviewRows.push([], [`Geological Strata Log (${vwp.strata.length} layers)`]);
+  overviewRows.push([
+    'Layer #',
+    `From (${bglLabel})`,
+    `To (${bglLabel})`,
+    `Thickness (${unit})`,
+    `From (${elevLabel})`,
+    `To (${elevLabel})`,
+    'Color Hex',
+    'Soil / Rock Description',
+  ]);
+
+  if (vwp.strata.length === 0) {
+    overviewRows.push(['', null, null, null, null, null, '', 'No strata layers entered']);
+  } else {
+    vwp.strata.forEach((st, idx) => {
+      const thickness = roundPrecision(Math.abs(st.toDepth - st.fromDepth), 3);
+      overviewRows.push([
+        idx + 1,
+        roundPrecision(st.fromDepth, 3),
+        roundPrecision(st.toDepth, 3),
+        thickness,
+        glVal !== null ? roundPrecision(glVal - st.fromDepth, 3) : null,
+        glVal !== null ? roundPrecision(glVal - st.toDepth, 3) : null,
+        st.color || '',
+        st.description || '',
+      ]);
+    });
+  }
+
+  overviewRows.push([], [`Installation Photo Records (${vwp.photos.length})`]);
+  overviewRows.push(['Photo #', 'Taken At', 'Caption', 'Size (KB)']);
+  if (vwp.photos.length === 0) {
+    overviewRows.push(['', '', 'No photos attached', null]);
+  } else {
+    vwp.photos.forEach((ph, idx) => {
+      overviewRows.push([
+        idx + 1,
+        ph.takenAt ? formatDateTimeShort(ph.takenAt) : '',
+        ph.caption || '',
+        ph.sizeKb,
+      ]);
+    });
+  }
+
+  // ---------- Sheet 2: All Piezometers (Calibration, Telemetry, Readings & Calculations) ----------
+  const piezometerRows: ExcelCell[][] = [
+    ['Vibrating Wire Piezometers — All Calibration, Telemetry, Readings & Head Calculations'],
+    ['Project', project.name, 'Borehole', boreholeName, 'Unit', unit, 'Sensors', vwp.sensors.length],
+    [],
+    [
+      '#',
+      'Sensor Label',
+      'Installation Type',
+      `Tip Depth (${bglLabel})`,
+      `Tip Elevation (${elevLabel})`,
+      `From TOC (${unit})`,
+      `From Base (${unit})`,
+      `Spacing (${unit})`,
+      'Spacing Reference',
+      `Filter Sand From (${bglLabel})`,
+      `Filter Sand To (${bglLabel})`,
+      `Filter Sand Top (${elevLabel})`,
+      `Filter Sand Bottom (${elevLabel})`,
+      `Bentonite Above From (${bglLabel})`,
+      `Bentonite Above To (${bglLabel})`,
+      `Bentonite Above Top (${elevLabel})`,
+      `Bentonite Above Bottom (${elevLabel})`,
+      `Bentonite Below From (${bglLabel})`,
+      `Bentonite Below To (${bglLabel})`,
+      `Bentonite Below Top (${elevLabel})`,
+      `Bentonite Below Bottom (${elevLabel})`,
+      'VWP Serial Number',
+      'Model / Manufacturer',
+      'Calibration Cert PDF',
+      'Linear Factor K (kPa/digit)',
+      'Linear Factor (mH2O/digit)',
+      'Cert Zero @ 0 PSI/kPa (Digits)',
+      'Cert Calibration Temp (°C)',
+      'Node Serial Number',
+      'Gateway Serial Number',
+      'Reference Base Mode',
+      'Air Base Digits',
+      'Air Base Frequency (Hz)',
+      'Air Base Date & Time',
+      'Air Base Thermistor Unit',
+      'Air Base Resistance (Ohms)',
+      'Air Base Temp (°C)',
+      'Air vs Cert Zero Diff (Digits)',
+      'Bucket Base Digits',
+      'Bucket Base Frequency (Hz)',
+      'Bucket Base Date & Time',
+      'Bucket Base Thermistor Unit',
+      'Bucket Base Resistance (Ohms)',
+      'Bucket Base Temp (°C)',
+      'Installed Digits',
+      'Installed Frequency (Hz)',
+      'Installed Date & Time',
+      'Installed Thermistor Unit',
+      'Installed Resistance (Ohms)',
+      'Installed Temp (°C)',
+      'Delta Digits (Installed - Base)',
+      'Calculated Pressure Head (mH2O)',
+      'Equivalent Pressure (kPa)',
+      'Sensor Notes',
+    ],
+  ];
+
+  vwp.sensors.forEach((s, idx) => {
+    const sp = spacingById.get(s.id);
+    const tipBgl = sp?.tipDepthBgl ?? null;
+    const tipElev = sp?.maod ?? s.tipElevationMaod ?? null;
+
+    const installType = resolveVwpInstallationType(s);
+    const isSandFilter = installType === 'sand_filter';
+    const sandZone = isSandFilter
+      ? resolveVwpZoneInterval(
+          s.sandFromDepth,
+          s.sandToDepth,
+          s.sandFromMaod,
+          s.sandToMaod,
+          glVal
+        )
+      : null;
+    const bentAboveZone =
+      isSandFilter && s.bentoniteAboveEnabled
+        ? resolveVwpZoneInterval(
+            s.bentoniteAboveFromDepth,
+            s.bentoniteAboveToDepth,
+            s.bentoniteAboveFromMaod,
+            s.bentoniteAboveToMaod,
+            glVal
+          )
+        : null;
+    const bentBelowZone =
+      isSandFilter && s.bentoniteBelowEnabled
+        ? resolveVwpZoneInterval(
+            s.bentoniteBelowFromDepth,
+            s.bentoniteBelowToDepth,
+            s.bentoniteBelowFromMaod,
+            s.bentoniteBelowToMaod,
+            glVal
+          )
+        : null;
+
+    const airD = s.airBaseReading.digits ?? hzToDigits(s.airBaseReading.hz);
+    const airH = s.airBaseReading.hz ?? digitsToHz(airD);
+    const bktD = s.bucketBaseReading.digits ?? hzToDigits(s.bucketBaseReading.hz);
+    const bktH = s.bucketBaseReading.hz ?? digitsToHz(bktD);
+    const insD = s.installedReading.digits ?? hzToDigits(s.installedReading.hz);
+    const insH = s.installedReading.hz ?? digitsToHz(insD);
+
+    const certZero = s.calibration.calibrationZeroDigits ?? null;
+    const airVsCertDiff =
+      certZero !== null && Number.isFinite(certZero) && airD !== null
+        ? roundPrecision(airD - certZero, 2)
+        : null;
+
+    const init = resolveVwpInitialReading(s);
+    const headCalc = computeVwpHeadMh2o(
+      init.digits,
+      insD,
+      s.calibration.linearFactorMh2o
+    );
+
+    piezometerRows.push([
+      idx + 1,
+      s.label || `VWP-${idx + 1}`,
+      isSandFilter ? 'Sand Filter' : 'Fully Grouted',
+      tipBgl,
+      tipElev,
+      sp?.fromToc ?? null,
+      sp?.fromBase ?? null,
+      sp?.spacingFromPrev ?? null,
+      sp?.spacingFromPrev !== null ? sp?.prevLabel ?? '' : '',
+      sandZone?.fromBgl ?? null,
+      sandZone?.toBgl ?? null,
+      sandZone?.topElev ?? null,
+      sandZone?.bottomElev ?? null,
+      bentAboveZone?.fromBgl ?? null,
+      bentAboveZone?.toBgl ?? null,
+      bentAboveZone?.topElev ?? null,
+      bentAboveZone?.bottomElev ?? null,
+      bentBelowZone?.fromBgl ?? null,
+      bentBelowZone?.toBgl ?? null,
+      bentBelowZone?.topElev ?? null,
+      bentBelowZone?.bottomElev ?? null,
+      s.calibration.serialNumber || '',
+      s.calibration.model || '',
+      s.calibration.certificateFileName || '',
+      s.calibration.linearFactorKpa ?? null,
+      s.calibration.linearFactorMh2o ?? null,
+      certZero,
+      s.calibration.calibrationTempC ?? null,
+      s.nodeSerialNumber || '',
+      s.gatewaySerialNumber || '',
+      s.referenceBaseMode || 'bucket',
+      airD !== null ? roundPrecision(airD, 3) : null,
+      airH !== null ? roundPrecision(airH, 2) : null,
+      s.airBaseReading.timestamp ? formatDateTimeShort(s.airBaseReading.timestamp) : '',
+      s.airBaseReading.thermistorInputUnit === 'ohms' ? 'Ohms' : '°C',
+      s.airBaseReading.thermistorOhms ?? null,
+      s.airBaseReading.temperatureC ?? null,
+      airVsCertDiff,
+      bktD !== null ? roundPrecision(bktD, 3) : null,
+      bktH !== null ? roundPrecision(bktH, 2) : null,
+      s.bucketBaseReading.timestamp
+        ? formatDateTimeShort(s.bucketBaseReading.timestamp)
+        : '',
+      s.bucketBaseReading.thermistorInputUnit === 'ohms' ? 'Ohms' : '°C',
+      s.bucketBaseReading.thermistorOhms ?? null,
+      s.bucketBaseReading.temperatureC ?? null,
+      insD !== null ? roundPrecision(insD, 3) : null,
+      insH !== null ? roundPrecision(insH, 2) : null,
+      s.installedReading.timestamp
+        ? formatDateTimeShort(s.installedReading.timestamp)
+        : '',
+      s.installedReading.thermistorInputUnit === 'ohms' ? 'Ohms' : '°C',
+      s.installedReading.thermistorOhms ?? null,
+      s.installedReading.temperatureC ?? null,
+      headCalc.deltaDigits,
+      headCalc.headMh2o,
+      headCalc.equivalentKpa,
+      s.notes || '',
+    ]);
+  });
+
+  // ---------- Sheet 3: Grout Mix Design, Manual Top-up, Casings & Site Diary ----------
+  const gs = computeGroutSummary(vwp, unit);
+  const se = gs.startEstimate;
+  const cfg = gs.config;
+  const mTop = gs.manualTopUp;
+
+  const groutDiaryRows: ExcelCell[][] = [
+    ['Grout Mix Design, Manual Top-up, Casings Used & Site Diary'],
+    ['Project', project.name, 'Borehole', boreholeName, 'Unit', unit],
+    [],
+    ['Grout Borehole Geometry & Start Design Baseline', 'Value', 'Unit / Notes'],
+    ['Borehole Diameter', se.boreholeDiameterMm, 'mm'],
+    ['Casing / Tremie Outer Diameter', se.casingOuterDiameterMm, 'mm'],
+    ['Overbreak / Wastage', se.wastagePercent, '%'],
+    ['Grouted Borehole Length', se.groutedLengthM, 'm'],
+    ['Cased Length', se.casedLengthM, 'm'],
+    ['Open Pocket Length', se.openPocketLengthM, 'm'],
+    ['Annular Area', gs.annularAreaM2, 'm²'],
+    [
+      'Main Mix Input Mode',
+      cfg.inputMode === 'amounts' ? 'By Amounts / Mix' : 'By Mix Ratio (Bags)',
+      '',
+    ],
+    ['Cement Bag Weight', se.cementBagWeightKg, 'kg'],
+    ['Bentonite Bag Weight', se.bentoniteBagWeightKg, 'kg'],
+    ['Start Design — Cement Bags per Mix', se.cementBagsPerMix, 'bags'],
+    [
+      'Start Design — Mix Ratio (Water : Cement : Bentonite)',
+      `${se.waterRatio} : ${se.cementRatio} : ${se.bentoniteRatio}`,
+      'by weight',
+    ],
+    ['Start Single Batch — Cement / Mix', se.cementPerMixKg, 'kg'],
+    ['Start Single Batch — Bentonite / Mix', se.bentonitePerMixKg, 'kg'],
+    ['Start Single Batch — Water / Mix', se.waterPerMixL, 'L'],
+    ['Start Single Batch — Yield / Mix', se.yieldPerMixL, 'L'],
+    ['Start Slurry Density (SG)', se.slurryDensityKgPerL, 'kg/L'],
+    ['Active Batch Input Water (By Amounts mode)', cfg.batchWaterL ?? null, 'L'],
+    ['Active Batch Input Cement (By Amounts mode)', cfg.batchCementKg ?? null, 'kg'],
+    ['Active Batch Input Bentonite (By Amounts mode)', cfg.batchBentoniteKg ?? null, 'kg'],
+    ['Active Single Batch — Cement / Mix', gs.cementPerMixKg, 'kg'],
+    ['Active Single Batch — Bentonite / Mix', gs.bentonitePerMixKg, 'kg'],
+    ['Active Single Batch — Water / Mix', gs.waterPerMixL, 'L'],
+    ['Active Single Batch — Yield / Mix', gs.yieldPerMixL, 'L'],
+    [],
+    ['Start Estimate (Design) vs Actual Used (Site Diary)', 'Start Estimate (Design)', 'Actual Used (Diary)', 'Diff (Actual - Start)'],
+    ['Grout Volume — Neat (L)', se.neatVolumeL, gs.totalGroutPumpedL, gs.volumeDiffVsNeatL],
+    [
+      `Grout Volume — Design (+${se.wastagePercent}%) (L)`,
+      se.designVolumeL,
+      gs.totalGroutPumpedL,
+      roundPrecision(gs.totalGroutPumpedL - se.designVolumeL, 2),
+    ],
+    [
+      'Batches / Mixes (Exact)',
+      se.estimatedMixesExact,
+      gs.totalMixesDone,
+      roundPrecision(gs.totalMixesDone - se.estimatedMixesExact, 2),
+    ],
+    ['Batches / Mixes (Whole Est.)', se.estimatedMixesCeil, gs.totalMixesDone, null],
+    [
+      'Cement Weight (kg)',
+      se.estimatedCementKg,
+      gs.totalCementKg,
+      roundPrecision(gs.totalCementKg - se.estimatedCementKg, 2),
+    ],
+    [
+      'Cement Bags (Exact)',
+      se.estimatedCementBagsExact,
+      gs.totalCementBagsExact,
+      roundPrecision(gs.totalCementBagsExact - se.estimatedCementBagsExact, 2),
+    ],
+    ['Cement Bags (Whole)', se.estimatedCementBagsCeil, gs.totalCementBagsCeil, null],
+    [
+      'Bentonite Weight (kg)',
+      se.estimatedBentoniteKg,
+      gs.totalBentoniteKg,
+      roundPrecision(gs.totalBentoniteKg - se.estimatedBentoniteKg, 2),
+    ],
+    [
+      'Bentonite Bags (Exact)',
+      se.estimatedBentoniteBagsExact,
+      gs.totalBentoniteBagsExact,
+      roundPrecision(gs.totalBentoniteBagsExact - se.estimatedBentoniteBagsExact, 2),
+    ],
+    ['Bentonite Bags (Whole)', se.estimatedBentoniteBagsCeil, gs.totalBentoniteBagsCeil, null],
+    [
+      'Water Volume (L)',
+      se.estimatedWaterL,
+      gs.totalWaterL,
+      roundPrecision(gs.totalWaterL - se.estimatedWaterL, 2),
+    ],
+    [],
+    ['Manual Top-up Calculator Values', 'Value', 'Unit / Notes'],
+    [
+      'Top-up Mix Ratio (W : C : B)',
+      `${mTop.waterRatio} : ${mTop.cementRatio} : ${mTop.bentoniteRatio}`,
+      'by weight',
+    ],
+    ['Measured Material (Per Batch)', cfg.manualBaseMaterial ?? 'water', ''],
+    ['Measured Amount', cfg.manualBaseAmount ?? null, cfg.manualBaseMaterial === 'water' ? 'L' : 'kg'],
+    ['Top-up Batch Water', mTop.waterPerBatchL, 'L'],
+    ['Top-up Batch Cement', mTop.cementPerBatchKg, 'kg'],
+    ['Top-up Batch Bentonite', mTop.bentonitePerBatchKg, 'kg'],
+    ['Top-up Batch Yield', mTop.yieldPerBatchL, 'L'],
+    ['Top-up Slurry Density (SG)', mTop.slurryDensityKgPerL, 'kg/L'],
+    [`Remaining Depth to Top Up (${unit})`, cfg.topUpRemainingDepth ?? null, unit],
+    ['Top-up Volume (Neat)', mTop.neatVolumeL, 'L'],
+    [`Top-up Design Volume (+${cfg.wastagePercent}%)`, mTop.designVolumeL, 'L'],
+    ['Top-up Total Water Needed', mTop.totalWaterL, 'L'],
+    ['Top-up Total Cement Needed', mTop.totalCementKg, 'kg'],
+    ['Top-up Cement Bags (Exact / Whole)', mTop.cementBagsExact, mTop.cementBagsCeil !== null ? `${mTop.cementBagsCeil} whole` : ''],
+    ['Top-up Total Bentonite Needed', mTop.totalBentoniteKg, 'kg'],
+    ['Top-up Bentonite Bags (Exact / Whole)', mTop.bentoniteBagsExact, mTop.bentoniteBagsCeil !== null ? `${mTop.bentoniteBagsCeil} whole` : ''],
+    ['Top-up Batches Needed (Exact / Whole)', mTop.batchesExact, mTop.batchesCeil !== null ? `${mTop.batchesCeil} whole` : ''],
+  ];
+
+  if (gs.casingUsageTotals.length > 0) {
+    groutDiaryRows.push([], ['Casings Used Summary (from Site Diary)']);
+    groutDiaryRows.push(['Casing Dimension', 'Sections Used', `Total Length (${unit})`]);
+    for (const ct of gs.casingUsageTotals) {
+      groutDiaryRows.push([ct.dimension, ct.totalSections, ct.totalLength]);
+    }
+    groutDiaryRows.push([
+      'Total Casings Used',
+      gs.totalCasingSections,
+      gs.totalCasingLength,
+    ]);
+  }
+
+  groutDiaryRows.push([], [`Recorded Site Diary Log (${gs.diaryEntries.length} entries)`]);
+  groutDiaryRows.push([
+    'Entry #',
+    'Date & Time',
+    'Author / Driller',
+    'Activity / Stage',
+    'Mixes Count',
+    'Grout Vol (L)',
+    'Cement (kg)',
+    'Bentonite (kg)',
+    'Water (L)',
+    'Casing Dimension',
+    'Casing Sections',
+    `Section Length (${unit})`,
+    `Casing Total (${unit})`,
+    'Notes',
+  ]);
+
+  if (gs.diaryEntries.length === 0) {
+    groutDiaryRows.push(['', '', '', '', null, null, null, null, null, '', null, null, null, 'No diary entries recorded']);
+  } else {
+    const fallbackPerMix = {
+      waterL: gs.waterPerMixL,
+      cementKg: gs.cementPerMixKg,
+      bentoniteKg: gs.bentonitePerMixKg,
+      volumeL: gs.yieldPerMixL,
+    };
+    gs.diaryEntries.forEach((entry, idx) => {
+      const mCount = Number.isFinite(entry.mixesCount) ? Math.max(0, entry.mixesCount) : 0;
+      const mat = resolveDiaryEntryMaterials(entry, fallbackPerMix);
+      const cu = entry.casingUsage;
+      const casingTotal =
+        cu && cu.sectionsCount !== null && cu.sectionLength !== null
+          ? roundPrecision(cu.sectionsCount * cu.sectionLength, 2)
+          : null;
+      groutDiaryRows.push([
+        idx + 1,
+        entry.timestamp ? formatDateTimeShort(entry.timestamp) : '',
+        entry.author || '',
+        entry.stage || '',
+        mCount,
+        roundPrecision(mat.volumeL, 2),
+        roundPrecision(mat.cementKg, 2),
+        roundPrecision(mat.bentoniteKg, 2),
+        roundPrecision(mat.waterL, 2),
+        cu?.dimension || '',
+        cu?.sectionsCount ?? null,
+        cu?.sectionLength ?? null,
+        casingTotal,
+        entry.notes || '',
+      ]);
+    });
+  }
+
+  const combinedRows: ExcelCell[][] = [
+    ...overviewRows,
+    [],
+    [],
+    ...piezometerRows,
+    [],
+    [],
+    ...groutDiaryRows,
+  ];
+
+  return { overviewRows, piezometerRows, groutDiaryRows, combinedRows };
+}
+
+export async function exportVwpInstallationToExcel(
+  project: Project,
+  boreholeName: string,
+  vwp: VwpInstallationData,
+  location?: string
+): Promise<ExportResult> {
+  const wb = XLSX.utils.book_new();
+  const { overviewRows, piezometerRows, groutDiaryRows } = buildVwpExportSheets(
+    project,
+    boreholeName,
+    vwp,
+    location
+  );
+
+  const wsOverview = XLSX.utils.aoa_to_sheet(overviewRows);
+  wsOverview['!cols'] = [
+    { wch: 36 },
+    { wch: 24 },
+    { wch: 16 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 22 },
+    { wch: 42 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsOverview, 'VWP Overview');
+
+  const wsSensors = XLSX.utils.aoa_to_sheet(piezometerRows);
+  wsSensors['!cols'] = [
+    { wch: 6 },
+    { wch: 22 },
+    ...Array(42).fill({ wch: 18 }),
+    { wch: 36 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsSensors, 'Piezometers');
+
+  const wsGrout = XLSX.utils.aoa_to_sheet(groutDiaryRows);
+  wsGrout['!cols'] = [
+    { wch: 38 },
+    { wch: 22 },
+    { wch: 22 },
+    { wch: 22 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 20 },
+    { wch: 16 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 44 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsGrout, 'Grout & Diary');
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const safeName = `${project.name}-${boreholeName}-VWP-Installation-${dateTag}`
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/_+/g, '_');
+
+  return saveOrShareFile(workbookToUint8Array(wb), `${safeName}.xlsx`, XLSX_MIME, {
+    category: 'excel',
+    projectId: project.id,
+    projectName: project.name,
+    boreholeName,
+  });
+}
+
+export async function exportProjectToExcel(
+  project: Project,
+  deltaUnit: DeltaUnit = 'mm'
+): Promise<ExportResult> {
+  const wb = XLSX.utils.book_new();
+
+  const summaryRows: (string | number)[][] = [
+    ['Geotechnical Installation Tool — Project Summary'],
+    ['Project', project.name],
+    ['Client', project.client || ''],
+    ['Unit', project.unit],
+    ['Exported', new Date().toLocaleString()],
+    [],
+    ['Borehole', 'Type', 'Location', 'Readings / Sensors', 'Latest Survey / Install Date'],
+  ];
+
+  const magExBoreholes = project.boreholes.filter(isReadingsBorehole);
+  const vwpBoreholes = project.boreholes.filter(isVwpBorehole);
+  if (magExBoreholes.length === 0 && vwpBoreholes.length === 0) {
+    return {
+      ok: false,
+      message: 'No MagEx or VWP boreholes in this project to export.',
+    };
+  }
+
+  for (const bh of magExBoreholes) {
+    const sorted = sortReadingsChronologically(bh.readings);
+    const latest = sorted[sorted.length - 1];
+    summaryRows.push([
+      bh.name,
+      'MagEx',
+      bh.location || '',
+      `${sorted.length} reading(s)`,
+      latest ? formatDateTimeShort(latest.timestamp) : 'No readings',
+    ]);
+  }
+
+  for (const bh of vwpBoreholes) {
+    const sensorsCount = bh.vwpInstallation?.sensors.length ?? 0;
+    const installDate = bh.vwpInstallation?.installationDate;
+    summaryRows.push([
+      bh.name,
+      'VWP Installation',
+      bh.location || '',
+      `${sensorsCount} sensor(s)`,
+      installDate ? formatDateTimeShort(installDate) : 'Not set',
+    ]);
+  }
+
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+  wsSummary['!cols'] = [{ wch: 22 }, { wch: 18 }, { wch: 24 }, { wch: 20 }, { wch: 24 }];
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
+
+  const usedNames = new Set<string>(['Summary']);
+  const reserveSheetName = (rawName: string): string => {
+    let sheetName = sanitizeSheetName(rawName);
+    let suffix = 2;
+    while (usedNames.has(sheetName)) {
+      sheetName = sanitizeSheetName(`${rawName.slice(0, 27)}_${suffix}`);
+      suffix++;
+    }
+    usedNames.add(sheetName);
+    return sheetName;
+  };
+
+  for (const bh of magExBoreholes) {
+    const { readingsRows } = buildBoreholeSheetData(project, bh, deltaUnit);
+    const ws = XLSX.utils.aoa_to_sheet(readingsRows);
+    ws['!cols'] = [
+      { wch: 22 },
+      ...Array(Math.max(bh.readings.length + 2, 4)).fill({ wch: 18 }),
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, reserveSheetName(bh.name));
+  }
+
+  for (const bh of vwpBoreholes) {
+    if (!bh.vwpInstallation) continue;
+    const { combinedRows } = buildVwpExportSheets(
+      project,
+      bh.name,
+      bh.vwpInstallation,
+      bh.location
+    );
+    const ws = XLSX.utils.aoa_to_sheet(combinedRows);
+    ws['!cols'] = [
+      { wch: 36 },
+      { wch: 24 },
+      ...Array(14).fill({ wch: 18 }),
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, reserveSheetName(`${bh.name} VWP`));
+  }
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const safeName = `${project.name}-All_Boreholes-${dateTag}`
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/_+/g, '_');
+  return saveOrShareFile(workbookToUint8Array(wb), `${safeName}.xlsx`, XLSX_MIME, {
+    category: 'excel',
+    projectId: project.id,
+    projectName: project.name,
+  });
+}
+
+export async function downloadSampleExcelTemplate(): Promise<ExportResult> {
+  const wb = XLSX.utils.book_new();
+  const rows = [
+    ['Project', 'Sample Monitoring Project'],
+    ['Borehole', 'BH-IMP-01'],
+    ['Unit', 'm'],
+    [],
+    ['Point', '2026-11-01 09:00', '2026-11-08 09:30', '2026-11-15 10:00'],
+    ['Casing Depth', 1.250, 1.252, 1.253],
+    ['Datum', 22.800, 22.800, 22.801],
+    ['M01', 4.100, 4.104, 4.107],
+    ['M02', 8.650, 8.652, 8.653],
+    ['M03', 14.200, 14.200, 14.201],
+  ];
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [{ wch: 18 }, { wch: 20 }, { wch: 20 }, { wch: 20 }];
+  XLSX.utils.book_append_sheet(wb, ws, 'BH-IMP-01');
+  return saveOrShareFile(
+    workbookToUint8Array(wb),
+    'magex-import-template.xlsx',
+    XLSX_MIME,
+    { category: 'excel' }
+  );
+}
+
+export type SheetOrientation = 'points-as-rows' | 'dates-as-rows';
+
+export interface ParsedExcelSheet {
+  sheetName: string;
+  rawMatrix: (string | number | boolean | null)[][];
+  detectedProjectName?: string;
+  detectedBoreholeName?: string;
+  detectedLocation?: string;
+  detectedUnit?: ReadingUnit;
+  detectedCasingBottomDepth?: number;
+  recommendedOrientation: SheetOrientation;
+}
+
+export interface BatchExcelImportItem {
+  projectName?: string;
+  fallbackProjectId?: string | 'new';
+  boreholeName: string;
+  location?: string;
+  unit?: ReadingUnit;
+  casingBottomDepth?: number;
+  readings: ReadingSession[];
+}
+
+function cellToString(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  if (val instanceof Date) {
+    return toLocalDateTimeInputValue(val).replace('T', ' ');
+  }
+  return String(val).trim();
+}
+
+function cellToNumber(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number') return Number.isFinite(val) ? Math.abs(val) : null;
+  let str = String(val).trim();
+  if (!str || str === '—' || str === '-' || str === '–' || /^n\/?a$/i.test(str)) {
+    return null;
+  }
+  // Normalize Unicode minus / en-dash and optional space after sign (e.g. "- 4.52 m")
+  str = str.replace(/^[−–-]\s*/, '-');
+  // Strip common unit suffixes like "-24.50 m", "12.5 ft", "1200 mm"
+  str = str.replace(/\s*(?:meters?|metres?|feet|foot|inches?|mm|cm|in|ft|m)\.?$/i, '').trim();
+  // Normalize European decimal commas (when no dot is present, or comma is decimal)
+  if (str.includes(',') && !str.includes('.')) {
+    str = str.replace(',', '.');
+  } else {
+    str = str.replace(/,/g, '');
+  }
+  if (!str) return null;
+  const num = Number(str);
+  return Number.isFinite(num) ? Math.abs(num) : null;
+}
+
+function isExcelSerialDate(val: unknown): boolean {
+  return typeof val === 'number' && Number.isFinite(val) && val > 20000 && val < 80000;
+}
+
+function parseFlexibleDate(val: unknown, fallbackIndex: number): string {
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    return toLocalDateTimeInputValue(val);
+  }
+
+  if (isExcelSerialDate(val)) {
+    const dc = XLSX.SSF?.parse_date_code?.(val as number);
+    if (dc && dc.y >= 1970) {
+      const dt = new Date(dc.y, (dc.m || 1) - 1, dc.d || 1, dc.H || 9, dc.M || 0);
+      if (!Number.isNaN(dt.getTime())) {
+        return toLocalDateTimeInputValue(dt);
+      }
+    }
+  }
+
+  const str = cellToString(val);
+  if (!str) {
+    const d = new Date();
+    d.setDate(d.getDate() - (10 - fallbackIndex));
+    return toLocalDateTimeInputValue(d);
+  }
+
+  // YYYY-MM-DD or YYYY/MM/DD or YYYY.MM.DD with optional HH:MM
+  const isoLike = str.match(
+    /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::\d{2})?)?/
+  );
+  if (isoLike) {
+    const year = Number(isoLike[1]);
+    const month = Number(isoLike[2]);
+    const day = Number(isoLike[3]);
+    const hour = isoLike[4] ? Number(isoLike[4]) : 9;
+    const min = isoLike[5] ? Number(isoLike[5]) : 0;
+    const dt = new Date(year, month - 1, day, hour, min);
+    if (!Number.isNaN(dt.getTime()) && dt.getFullYear() >= 1970) {
+      return toLocalDateTimeInputValue(dt);
+    }
+  }
+
+  // DD.MM.YYYY or DD/MM/YYYY or DD-MM-YYYY (with optional HH:MM)
+  const dmyLike = str.match(
+    /^(\d{1,2})([./-])(\d{1,2})\2(\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::\d{2})?)?/
+  );
+  if (dmyLike) {
+    const p1 = Number(dmyLike[1]);
+    const sep = dmyLike[2];
+    const p2 = Number(dmyLike[3]);
+    let year = Number(dmyLike[4]);
+    if (year < 100) year += 2000;
+    const hour = dmyLike[5] ? Number(dmyLike[5]) : 9;
+    const min = dmyLike[6] ? Number(dmyLike[6]) : 0;
+    // Treat dot separator or p1 > 12 as DD/MM; if p2 > 12 treat as MM/DD
+    const isDayFirst = sep === '.' || p1 > 12 || p2 <= 12;
+    const day = isDayFirst ? p1 : p2;
+    const month = isDayFirst ? p2 : p1;
+    const dt = new Date(year, month - 1, day, hour, min);
+    if (!Number.isNaN(dt.getTime()) && dt.getFullYear() >= 1970) {
+      return toLocalDateTimeInputValue(dt);
+    }
+  }
+
+  const normalized = str.replace(/\//g, '-');
+  const parsed = new Date(normalized);
+  if (!Number.isNaN(parsed.getTime()) && parsed.getFullYear() >= 1990) {
+    return toLocalDateTimeInputValue(parsed);
+  }
+
+  const d = new Date();
+  d.setDate(d.getDate() + fallbackIndex);
+  return toLocalDateTimeInputValue(d);
+}
+
+function isSummaryOrDeltaHeader(header: string): boolean {
+  const low = header.toLowerCase();
+  return (
+    low.includes('delta') ||
+    low.includes('Δ') ||
+    low.includes('diff') ||
+    low.includes('cumulative') ||
+    low.includes('adj incl') ||
+    low.includes('ext/red')
+  );
+}
+
+function looksLikeDateOrSurveyHeader(val: unknown): boolean {
+  if (val instanceof Date) return true;
+  if (isExcelSerialDate(val)) return true;
+  const s = cellToString(val);
+  if (!s) return false;
+  if (isSummaryOrDeltaHeader(s)) return false;
+  if (/\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/.test(s)) return true;
+  if (/\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/.test(s)) return true;
+  if (/reading|survey|baseline|date|scan/i.test(s)) return true;
+  const d = new Date(s);
+  return !Number.isNaN(d.getTime()) && /[a-zA-Z]{3}/.test(s);
+}
+
+function isPointLabelMatch(label: string): boolean {
+  return /casing|collar|toc|datum|magnet|ring|^m\s*\d+/i.test(label);
+}
+
+function isCasingLabel(label: string): boolean {
+  return /casing|collar|toc/i.test(label);
+}
+
+function isDatumLabel(label: string): boolean {
+  return /^datum\b|base\s*datum|reference\s*datum/i.test(label.trim());
+}
+
+function isMetadataKey(key: string): boolean {
+  const clean = key.toLowerCase().replace(/:$/, '').trim();
+  return (
+    clean === 'project' ||
+    clean === 'project name' ||
+    clean === 'borehole' ||
+    clean === 'borehole name' ||
+    clean === 'bh' ||
+    clean === 'location' ||
+    clean === 'client' ||
+    clean === 'unit' ||
+    clean === 'units' ||
+    clean === 'casing bottom' ||
+    clean === 'bottom of casing' ||
+    clean === 'casing bottom depth' ||
+    clean === 'casing length' ||
+    clean === 'borehole depth' ||
+    clean === 'total borehole depth' ||
+    clean === 'total depth' ||
+    clean === 'bh depth' ||
+    clean === 'installation depth'
+  );
+}
+
+function extractSheetMetadata(rows: (string | number | boolean | null)[][]): {
+  projectName?: string;
+  boreholeName?: string;
+  location?: string;
+  unit?: ReadingUnit;
+  casingBottomDepth?: number;
+} {
+  let projectName: string | undefined;
+  let boreholeName: string | undefined;
+  let location: string | undefined;
+  let unit: ReadingUnit | undefined;
+  let casingBottomDepth: number | undefined;
+
+  for (let r = 0; r < Math.min(12, rows.length); r++) {
+    const c0 = cellToString(rows[r][0]).toLowerCase().replace(/:$/, '').trim();
+    const c1 = cellToString(rows[r][1]);
+    if (!c1) continue;
+    if ((c0 === 'project' || c0 === 'project name') && !projectName) {
+      projectName = c1;
+    } else if (
+      (c0 === 'borehole' || c0 === 'borehole name' || c0 === 'bh') &&
+      !boreholeName
+    ) {
+      boreholeName = c1;
+    } else if (c0 === 'location' && !location) {
+      location = c1;
+    } else if ((c0 === 'unit' || c0 === 'units') && !unit) {
+      unit = /\b(?:ft|feet|foot)\b/i.test(c1) ? 'ft' : 'm';
+    } else if (
+      (c0 === 'casing bottom' ||
+        c0 === 'bottom of casing' ||
+        c0 === 'casing bottom depth' ||
+        c0 === 'casing length' ||
+        c0 === 'borehole depth' ||
+        c0 === 'total borehole depth' ||
+        c0 === 'total depth' ||
+        c0 === 'bh depth' ||
+        c0 === 'installation depth') &&
+      casingBottomDepth === undefined
+    ) {
+      const n = cellToNumber(rows[r][1]);
+      if (n !== null && n > 0) {
+        casingBottomDepth = n;
+      }
+    }
+  }
+
+  return { projectName, boreholeName, location, unit, casingBottomDepth };
+}
+
+export async function parseExcelWorkbook(file: File): Promise<ParsedExcelSheet[]> {
+  const buffer = await file.arrayBuffer();
+  const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
+
+  // Capture project/unit metadata from a Summary tab if present so borehole tabs without a repeated Project header inherit it
+  let summaryProjectName: string | undefined;
+  let summaryUnit: ReadingUnit | undefined;
+  if (wb.SheetNames.length > 1) {
+    const summaryName = wb.SheetNames.find((n) => n.toLowerCase() === 'summary');
+    if (summaryName) {
+      const summaryWs = wb.Sheets[summaryName];
+      const summaryMatrix = XLSX.utils.sheet_to_json<
+        (string | number | boolean | null)[]
+      >(summaryWs, { header: 1, defval: null, raw: true });
+      const summaryNonEmpty = summaryMatrix.filter(
+        (row) => Array.isArray(row) && row.some((c) => c !== null && String(c).trim() !== '')
+      );
+      const meta = extractSheetMetadata(summaryNonEmpty);
+      summaryProjectName = meta.projectName;
+      summaryUnit = meta.unit;
+    }
+  }
+
+  const sheets: ParsedExcelSheet[] = [];
+
+  for (const sheetName of wb.SheetNames) {
+    if (sheetName.toLowerCase() === 'summary' && wb.SheetNames.length > 1) {
+      continue;
+    }
+    const ws = wb.Sheets[sheetName];
+    const matrix = XLSX.utils.sheet_to_json<(string | number | boolean | null)[]>(ws, {
+      header: 1,
+      defval: null,
+      raw: true,
+    });
+
+    const nonEmptyRows = matrix.filter(
+      (row) => Array.isArray(row) && row.some((c) => c !== null && String(c).trim() !== '')
+    );
+    if (nonEmptyRows.length < 2) continue;
+
+    const meta = extractSheetMetadata(nonEmptyRows);
+
+    let col0PointScore = 0;
+    for (const row of nonEmptyRows) {
+      const label = cellToString(row[0]);
+      if (isMetadataKey(label)) continue;
+      if (isPointLabelMatch(label)) {
+        col0PointScore++;
+      }
+    }
+
+    let maxRowPointScore = 0;
+    for (let r = 0; r < Math.min(12, nonEmptyRows.length); r++) {
+      let rowScore = 0;
+      for (const cell of nonEmptyRows[r] || []) {
+        const label = cellToString(cell);
+        if (isPointLabelMatch(label)) {
+          rowScore++;
+        }
+      }
+      if (rowScore > maxRowPointScore) {
+        maxRowPointScore = rowScore;
+      }
+    }
+
+    const recommendedOrientation: SheetOrientation =
+      maxRowPointScore > col0PointScore ? 'dates-as-rows' : 'points-as-rows';
+
+    sheets.push({
+      sheetName,
+      rawMatrix: matrix,
+      detectedProjectName: meta.projectName || summaryProjectName,
+      detectedBoreholeName: meta.boreholeName,
+      detectedLocation: meta.location,
+      detectedUnit: meta.unit || summaryUnit,
+      detectedCasingBottomDepth: meta.casingBottomDepth,
+      recommendedOrientation,
+    });
+  }
+
+  // If only the first borehole tab specified a Project header, propagate it to any subsequent tabs without an explicit Project row
+  const firstDetectedProject = sheets.find((s) => s.detectedProjectName)?.detectedProjectName;
+  if (firstDetectedProject) {
+    for (const s of sheets) {
+      if (!s.detectedProjectName) {
+        s.detectedProjectName = firstDetectedProject;
+      }
+    }
+  }
+
+  return sheets;
+}
+
+export function extractReadingsFromSheet(
+  sheet: ParsedExcelSheet,
+  orientation: SheetOrientation
+): {
+  readings: ReadingSession[];
+  pointLabels: string[];
+  hasCasing: boolean;
+  hasDatum: boolean;
+  warnings: string[];
+} {
+  const warnings: string[] = [];
+  const rows = sheet.rawMatrix.filter(
+    (row) => Array.isArray(row) && row.some((c) => c !== null && String(c).trim() !== '')
+  );
+
+  if (rows.length < 2) {
+    return {
+      readings: [],
+      pointLabels: [],
+      hasCasing: false,
+      hasDatum: false,
+      warnings: ['Sheet does not contain enough rows to extract readings.'],
+    };
+  }
+
+  if (orientation === 'points-as-rows') {
+    let headerIdx = 0;
+    for (let r = 0; r < Math.min(12, rows.length); r++) {
+      const firstCell = cellToString(rows[r][0]).toLowerCase();
+      if (isMetadataKey(firstCell)) continue;
+      const dateCount = rows[r].slice(1).filter((c) => looksLikeDateOrSurveyHeader(c)).length;
+      if (
+        firstCell === 'point' ||
+        firstCell === 'sensor' ||
+        firstCell === 'target' ||
+        firstCell === 'depth point' ||
+        firstCell === 'magnet' ||
+        firstCell === 'depth' ||
+        firstCell === 'label' ||
+        dateCount >= 1
+      ) {
+        headerIdx = r;
+        break;
+      }
+    }
+
+    const headerRow = rows[headerIdx];
+    const surveyCols: { colIdx: number; timestamp: string; label: string }[] = [];
+
+    for (let c = 1; c < headerRow.length; c++) {
+      const rawH = headerRow[c];
+      const hStr = cellToString(rawH);
+      if (!hStr) continue;
+      if (isSummaryOrDeltaHeader(hStr)) continue;
+      surveyCols.push({
+        colIdx: c,
+        timestamp: parseFlexibleDate(rawH, surveyCols.length),
+        label: hStr,
+      });
+    }
+
+    if (surveyCols.length === 0) {
+      return {
+        readings: [],
+        pointLabels: [],
+        hasCasing: false,
+        hasDatum: false,
+        warnings: ['No reading date columns were detected in the header row.'],
+      };
+    }
+
+    let casingRowIdx: number | null = null;
+    let datumRowIdx: number | null = null;
+    const magnetRowIndices: { rowIdx: number; label: string }[] = [];
+
+    for (let r = headerIdx + 1; r < rows.length; r++) {
+      const label = cellToString(rows[r][0]);
+      if (!label) continue;
+      if (isSummaryOrDeltaHeader(label)) continue;
+      if (/^comments?$|^notes?$/i.test(label)) continue;
+
+      const hasNumeric = surveyCols.some((sc) => cellToNumber(rows[r][sc.colIdx]) !== null);
+      if (!hasNumeric) continue;
+
+      if (isCasingLabel(label) && casingRowIdx === null) {
+        casingRowIdx = r;
+      } else if (isDatumLabel(label) && datumRowIdx === null) {
+        datumRowIdx = r;
+      } else {
+        magnetRowIndices.push({ rowIdx: r, label });
+      }
+    }
+
+    const readings: ReadingSession[] = surveyCols.map((sc) => {
+      const casingDepth =
+        casingRowIdx !== null ? cellToNumber(rows[casingRowIdx][sc.colIdx]) : null;
+      const datum =
+        datumRowIdx !== null ? cellToNumber(rows[datumRowIdx][sc.colIdx]) : null;
+      const magnets: MagnetReading[] = magnetRowIndices.map((mr) => ({
+        id: crypto.randomUUID(),
+        label: mr.label,
+        value: cellToNumber(rows[mr.rowIdx][sc.colIdx]),
+      }));
+
+      return {
+        id: crypto.randomUUID(),
+        timestamp: sc.timestamp,
+        notes: `Imported from ${sheet.sheetName} (${sc.label})`,
+        inputMethod: 'excel',
+        casingDepth,
+        datum,
+        magnets,
+      };
+    });
+
+    const validReadings = readings.filter(
+      (r) =>
+        r.casingDepth !== null ||
+        r.datum !== null ||
+        r.magnets.some((m) => m.value !== null)
+    );
+
+    return {
+      readings: sortReadingsChronologically(validReadings),
+      pointLabels: magnetRowIndices.map((m) => m.label),
+      hasCasing: casingRowIdx !== null,
+      hasDatum: datumRowIdx !== null,
+      warnings,
+    };
+  }
+
+  // Orientation: dates-as-rows
+  let headerIdx = 0;
+  for (let r = 0; r < Math.min(12, rows.length); r++) {
+    const firstCell = cellToString(rows[r][0]);
+    if (isMetadataKey(firstCell)) continue;
+    const pointCols = rows[r]
+      .filter((c) => isPointLabelMatch(cellToString(c))).length;
+    if (pointCols >= 1) {
+      headerIdx = r;
+      break;
+    }
+  }
+
+  const headerRow = rows[headerIdx];
+  let dateColIdx = 0;
+  for (let c = 0; c < headerRow.length; c++) {
+    const h = cellToString(headerRow[c]).toLowerCase();
+    if (/date|time|survey|reading/.test(h)) {
+      dateColIdx = c;
+      break;
+    }
+  }
+
+  let casingColIdx: number | null = null;
+  let datumColIdx: number | null = null;
+  const magnetCols: { colIdx: number; label: string }[] = [];
+
+  for (let c = 0; c < headerRow.length; c++) {
+    if (c === dateColIdx) continue;
+    const label = cellToString(headerRow[c]);
+    if (!label || isSummaryOrDeltaHeader(label)) continue;
+    if (/note|comment|operator/i.test(label)) continue;
+
+    if (isCasingLabel(label) && casingColIdx === null) {
+      casingColIdx = c;
+    } else if (isDatumLabel(label) && datumColIdx === null) {
+      datumColIdx = c;
+    } else {
+      magnetCols.push({ colIdx: c, label });
+    }
+  }
+
+  const readings: ReadingSession[] = [];
+  for (let r = headerIdx + 1; r < rows.length; r++) {
+    const row = rows[r];
+    const casingDepth = casingColIdx !== null ? cellToNumber(row[casingColIdx]) : null;
+    const datum = datumColIdx !== null ? cellToNumber(row[datumColIdx]) : null;
+    const magnets: MagnetReading[] = magnetCols.map((mc) => ({
+      id: crypto.randomUUID(),
+      label: mc.label,
+      value: cellToNumber(row[mc.colIdx]),
+    }));
+
+    if (
+      casingDepth === null &&
+      datum === null &&
+      !magnets.some((m) => m.value !== null)
+    ) {
+      continue;
+    }
+
+    readings.push({
+      id: crypto.randomUUID(),
+      timestamp: parseFlexibleDate(row[dateColIdx], r - headerIdx),
+      notes: `Imported from ${sheet.sheetName}`,
+      inputMethod: 'excel',
+      casingDepth,
+      datum,
+      magnets,
+    });
+  }
+
+  return {
+    readings: sortReadingsChronologically(readings),
+    pointLabels: magnetCols.map((m) => m.label),
+    hasCasing: casingColIdx !== null,
+    hasDatum: datumColIdx !== null,
+    warnings,
+  };
+}
+
+export async function exportTellTaleCrackMeterToExcel(
+  project: Project,
+  gauge: TellTaleCrackMeter
+): Promise<ExportResult> {
+  const wb = XLSX.utils.book_new();
+  const sorted = [...gauge.readings].sort(
+    (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+  );
+  const baseline =
+    sorted.find((r) => r.id === gauge.baselineReadingId) ?? sorted[0] ?? null;
+  const latest = sorted[sorted.length - 1] ?? null;
+
+  const fmt2 = (v: number | null | undefined) =>
+    v !== null && v !== undefined && Number.isFinite(v) ? roundPrecision(v, 2) : null;
+
+  const baseDx =
+    baseline && latest && baseline.meanHorizontalMm !== null && latest.meanHorizontalMm !== null
+      ? roundPrecision(latest.meanHorizontalMm - baseline.meanHorizontalMm, 2)
+      : null;
+  const baseDy =
+    baseline && latest && baseline.meanVerticalMm !== null && latest.meanVerticalMm !== null
+      ? roundPrecision(latest.meanVerticalMm - baseline.meanVerticalMm, 2)
+      : null;
+
+  const summaryRows: ExcelCell[][] = [
+    ['Tell-Tale Crack Meter — Summary'],
+    ['Project', project.name],
+    ['Client', project.client || ''],
+    ['Gauge Ref No', gauge.refNo],
+    ['Location / Crack ID', gauge.location || ''],
+    ['Model', gauge.modelName || 'Avongard Standard (-25..+25 / +10..-10 mm)'],
+    ['Tick Spacing (mm)', gauge.tickSpacingMm],
+    ['Horizontal Grid Span (mm)', `-${gauge.horizontalHalfSpanMm} to +${gauge.horizontalHalfSpanMm}`],
+    ['Vertical Grid Span (mm)', `+${gauge.verticalHalfSpanMm} to -${gauge.verticalHalfSpanMm}`],
+    ['Installation Date', gauge.installationDate ? formatDateTimeShort(gauge.installationDate) : ''],
+    ['Exported', new Date().toLocaleString()],
+    [],
+    ['Baseline Reference', baseline ? formatDateTimeShort(baseline.timestamp) : 'None'],
+    ['Baseline Mean Horizontal X (mm)', fmt2(baseline?.meanHorizontalMm)],
+    ['Baseline Mean Vertical Y (mm)', fmt2(baseline?.meanVerticalMm)],
+    ['Latest Survey', latest ? formatDateTimeShort(latest.timestamp) : 'None'],
+    ['Latest Mean Horizontal X (mm)', fmt2(latest?.meanHorizontalMm)],
+    ['Latest Mean Vertical Y (mm)', fmt2(latest?.meanVerticalMm)],
+    ['Cumulative Shift ΔX vs Baseline (mm)', baseDx],
+    ['Cumulative Shear ΔY vs Baseline (mm)', baseDy],
+  ];
+
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+  wsSummary['!cols'] = [{ wch: 36 }, { wch: 32 }];
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Tell-Tale Summary');
+
+  const readingRows: ExcelCell[][] = [
+    [
+      '#',
+      'Date & Time',
+      'Operator',
+      'Scan Mode',
+      'Top (mm)',
+      'Bottom (mm)',
+      'Left (mm)',
+      'Right (mm)',
+      'Mean X (mm)',
+      'Mean Y (mm)',
+      'Skew |Top-Bot| (mm)',
+      'ΔX vs Baseline (mm)',
+      'ΔY vs Baseline (mm)',
+      'Avg Scale (px/mm)',
+      'Notes',
+    ],
+  ];
+
+  sorted.forEach((r, idx) => {
+    const dxBase =
+      baseline && baseline.meanHorizontalMm !== null && r.meanHorizontalMm !== null
+        ? roundPrecision(r.meanHorizontalMm - baseline.meanHorizontalMm, 2)
+        : null;
+    const dyBase =
+      baseline && baseline.meanVerticalMm !== null && r.meanVerticalMm !== null
+        ? roundPrecision(r.meanVerticalMm - baseline.meanVerticalMm, 2)
+        : null;
+    readingRows.push([
+      idx + 1,
+      formatDateTimeShort(r.timestamp),
+      r.operator || '',
+      r.scanMode,
+      fmt2(r.topMm),
+      fmt2(r.bottomMm),
+      fmt2(r.leftMm),
+      fmt2(r.rightMm),
+      fmt2(r.meanHorizontalMm),
+      fmt2(r.meanVerticalMm),
+      fmt2(r.rotationSkewMm),
+      dxBase,
+      dyBase,
+      fmt2(r.localPxPerMmAvg),
+      r.notes || '',
+    ]);
+  });
+
+  const wsReadings = XLSX.utils.aoa_to_sheet(readingRows);
+  wsReadings['!cols'] = [
+    { wch: 5 },
+    { wch: 20 },
+    { wch: 16 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 36 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsReadings, 'Tell-Tale Readings');
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const safeName = `${project.name}-${gauge.refNo}-TellTale-${dateTag}`
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/_+/g, '_');
+
+  return saveOrShareFile(workbookToUint8Array(wb), `${safeName}.xlsx`, XLSX_MIME, {
+    category: 'excel',
+    projectId: project.id,
+    projectName: project.name,
+    boreholeName: gauge.refNo,
+  });
+}
+
