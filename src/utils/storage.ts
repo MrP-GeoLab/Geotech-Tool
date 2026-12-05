@@ -23,6 +23,20 @@ function normalizeProjects(projects: Project[]): Project[] {
     tellTaleCrackMeters: Array.isArray(p.tellTaleCrackMeters)
       ? p.tellTaleCrackMeters
       : [],
+    levellingData: p.levellingData
+      ? {
+          ...p.levellingData,
+          points: Array.isArray(p.levellingData.points)
+            ? p.levellingData.points
+            : [],
+          surveys: Array.isArray(p.levellingData.surveys)
+            ? p.levellingData.surveys
+            : [],
+          referenceLines: Array.isArray(p.levellingData.referenceLines)
+            ? p.levellingData.referenceLines
+            : [],
+        }
+      : undefined,
     boreholes: (p.boreholes || []).map((bh) => ({
       ...bh,
       readings: (bh.readings || []).map(normalizeReading),
@@ -642,6 +656,43 @@ export function mergeDatabases(
         }
       }
       existingProj.tellTaleCrackMeters = existingGauges;
+    }
+
+    if (incProj.levellingData) {
+      if (!existingProj.levellingData) {
+        existingProj.levellingData = structuredClone(incProj.levellingData);
+      } else {
+        const curLev = existingProj.levellingData;
+        const incLev = incProj.levellingData;
+        const existingPtIds = new Set(
+          curLev.points.map((pt) => pt.pointId.trim().toLowerCase())
+        );
+        for (const incPt of incLev.points) {
+          if (!existingPtIds.has(incPt.pointId.trim().toLowerCase())) {
+            curLev.points.push(structuredClone(incPt));
+            existingPtIds.add(incPt.pointId.trim().toLowerCase());
+          }
+        }
+        const existingSurveyIds = new Set(curLev.surveys.map((s) => s.id));
+        for (const incSurvey of incLev.surveys) {
+          if (!existingSurveyIds.has(incSurvey.id)) {
+            curLev.surveys.push(structuredClone(incSurvey));
+          }
+        }
+        if (!curLev.backgroundMap && incLev.backgroundMap) {
+          curLev.backgroundMap = structuredClone(incLev.backgroundMap);
+        }
+        if (Array.isArray(incLev.referenceLines)) {
+          const curLines = curLev.referenceLines ?? [];
+          const existingLineIds = new Set(curLines.map((l) => l.id));
+          for (const incLine of incLev.referenceLines) {
+            if (!existingLineIds.has(incLine.id)) {
+              curLines.push(structuredClone(incLine));
+            }
+          }
+          curLev.referenceLines = curLines;
+        }
+      }
     }
   }
 

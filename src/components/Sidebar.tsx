@@ -17,6 +17,7 @@ import {
   FileText,
   HardDriveDownload,
   Crosshair,
+  Compass,
 } from 'lucide-react';
 import {
   listArchivedReports,
@@ -28,6 +29,7 @@ import {
   Borehole,
   CrackMeterSubView,
   InstallationSubView,
+  ManualMonitoringSubView,
   Project,
   ReadingUnit,
 } from '../types/extensometer';
@@ -48,11 +50,13 @@ interface SidebarProps {
   activeInstallationView: InstallationSubView;
   activeVwpView: InstallationSubView;
   activeCrackMeterView: CrackMeterSubView;
+  activeManualMonitoringView: ManualMonitoringSubView;
   activeView: AppView;
   onSelectSection: (section: AppSection) => void;
   onSelectInstallationView: (view: InstallationSubView) => void;
   onSelectVwpView: (view: InstallationSubView) => void;
   onSelectCrackMeterView: (view: CrackMeterSubView) => void;
+  onSelectManualMonitoringView: (view: ManualMonitoringSubView) => void;
   onSelectView: (view: AppView) => void;
   projects: Project[];
   activeProjectId: string | null;
@@ -79,11 +83,13 @@ export function Sidebar({
   activeInstallationView,
   activeVwpView,
   activeCrackMeterView,
+  activeManualMonitoringView,
   activeView,
   onSelectSection,
   onSelectInstallationView,
   onSelectVwpView,
   onSelectCrackMeterView,
+  onSelectManualMonitoringView,
   onSelectView,
   projects,
   activeProjectId,
@@ -1005,6 +1011,50 @@ export function Sidebar({
                     }`}
                   >
                     Tell Tale Cracks
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectSection('manual_monitoring');
+                  closeOnMobile();
+                }}
+                className={`flex min-h-[48px] w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left text-sm font-semibold transition-colors ${
+                  activeSection === 'manual_monitoring'
+                    ? 'border-sky-600 bg-sky-50 text-sky-950'
+                    : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                }`}
+              >
+                <Compass
+                  className={`w-5 h-5 shrink-0 ${
+                    activeSection === 'manual_monitoring'
+                      ? 'text-sky-700'
+                      : 'text-slate-400'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="truncate">Manual Monitoring</span>
+              </button>
+
+              {activeSection === 'manual_monitoring' && (
+                <div className="ml-4 pl-3 border-l-2 border-slate-200 space-y-1 py-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectManualMonitoringView('levelling');
+                      closeOnMobile();
+                    }}
+                    className={`flex min-h-[44px] w-full items-center rounded-lg px-3 text-left text-sm transition-colors ${
+                      activeManualMonitoringView === 'levelling'
+                        ? 'bg-slate-100 font-semibold text-sky-800'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    }`}
+                  >
+                    Levelling
                   </button>
                 </div>
               )}

@@ -9,7 +9,13 @@ import {
   TellTaleCrackMeter,
   VwpInstallationData,
   VwpSensorEntry,
+  LevellingProjectData,
 } from '../types/extensometer';
+import {
+  computeSurveyDisplacements,
+  evaluateDisplacementColor,
+  getPointLevelFromSurvey,
+} from './levellingUtils';
 import {
   computeGroutSummary,
   computePointDelta,
@@ -1755,3 +1761,231 @@ export async function exportTellTaleCrackMeterToExcel(
   });
 }
 
+export async function downloadLevellingCoordinatesTemplateExcel(): Promise<ExportResult> {
+  const wb = XLSX.utils.book_new();
+  const rows: ExcelCell[][] = [
+    ['Point ID', 'Set', 'Easting (m)', 'Northing (m)', 'Initial Level (m)', 'Notes'],
+    ['LP-01', 'Ground Grid North', 532400.0, 181900.0, 24.5, 'Benchmark / Grid NW'],
+    ['LP-02', 'Ground Grid North', 532410.0, 181900.0, 24.48, ''],
+    ['LP-03', 'Ground Grid South', 532400.0, 181910.0, 24.54, ''],
+    ['WALL-01', 'Retaining Wall', 532396.0, 181912.0, 25.12, 'Top of capping beam'],
+  ];
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [
+    { wch: 14 },
+    { wch: 20 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 18 },
+    { wch: 28 },
+  ];
+  XLSX.utils.book_append_sheet(wb, ws, 'Levelling Coordinates');
+
+  return saveOrShareFile(
+    workbookToUint8Array(wb),
+    'Levelling_Coordinates_Template.xlsx',
+    XLSX_MIME,
+    { category: 'excel', skipArchive: true }
+  );
+}
+
+export async function downloadLevellingLevelsTemplateExcel(
+  points: LevellingProjectData['points'] = []
+): Promise<ExportResult> {
+  const wb = XLSX.utils.book_new();
+  const sampleIds =
+    points.length > 0
+      ? points.map((p) => ({
+          id: p.pointId,
+          level: p.initialLevelM ?? 24.5,
+        }))
+      : [
+          { id: 'LP-01', level: 24.498 },
+          { id: 'LP-02', level: 24.474 },
+          { id: 'LP-03', level: 24.539 },
+          { id: 'WALL-01', level: 25.118 },
+        ];
+
+  const singleRows: ExcelCell[][] = [
+    ['Point ID', 'Level (m)'],
+    ...sampleIds.map((p) => [p.id, p.level]),
+  ];
+  const wsSingle = XLSX.utils.aoa_to_sheet(singleRows);
+  wsSingle['!cols'] = [{ wch: 16 }, { wch: 16 }];
+  XLSX.utils.book_append_sheet(wb, wsSingle, 'Single Survey Levels');
+
+  const wideRows: ExcelCell[][] = [
+    ['Point ID', '2026-11-01', '2026-11-08'],
+    ...sampleIds.map((p) => [p.id, p.level, roundPrecision(p.level - 0.003, 4)]),
+  ];
+  const wsWide = XLSX.utils.aoa_to_sheet(wideRows);
+  wsWide['!cols'] = [{ wch: 16 }, { wch: 16 }, { wch: 16 }];
+  XLSX.utils.book_append_sheet(wb, wsWide, 'Multi-Date Example');
+
+  return saveOrShareFile(
+    workbookToUint8Array(wb),
+    'Levelling_Levels_Template.xlsx',
+    XLSX_MIME,
+    { category: 'excel', skipArchive: true }
+  );
+}
+
+export async function exportLevellingToExcel(
+  project: Project,
+  levelling: LevellingProjectData,
+  selectedSurveyId?: string
+): Promise<ExportResult> {
+  const wb = XLSX.utils.book_new();
+  const computed = computeSurveyDisplacements(levelling, selectedSurveyId);
+  const { sortedSurveys, targetSurvey, baselineSurvey, previousSurvey, rows } = computed;
+
+  const overviewRows: ExcelCell[][] = [
+    ['Manual Monitoring — Precise Levelling Export'],
+    ['Project', project.name],
+    ['Client', project.client || ''],
+    ['Exported', new Date().toLocaleString()],
+    ['Total Points', levelling.points.length],
+    ['Total Survey Epochs', sortedSurveys.length],
+    [
+      'Baseline Survey',
+      baselineSurvey
+        ? `${formatDateTimeShort(baselineSurvey.timestamp)}${
+            baselineSurvey.label ? ` (${baselineSurvey.label})` : ''
+          }`
+        : 'Initial Point Levels',
+    ],
+    [
+      'Active / Selected Survey',
+      targetSurvey
+        ? `${formatDateTimeShort(targetSurvey.timestamp)}${
+            targetSurvey.label ? ` (${targetSurvey.label})` : ''
+          }`
+        : 'None',
+    ],
+    [
+      'Previous Survey',
+      previousSurvey ? formatDateTimeShort(previousSurvey.timestamp) : 'None',
+    ],
+    [],
+    ['Background Drawing / Map', levelling.backgroundMap ? levelling.backgroundMap.fileName : 'None'],
+    [
+      'Map Extent Easting (Min .. Max)',
+      levelling.backgroundMap
+        ? `${levelling.backgroundMap.minEasting} .. ${levelling.backgroundMap.maxEasting}`
+        : '-',
+    ],
+    [
+      'Map Extent Northing (Min .. Max)',
+      levelling.backgroundMap
+        ? `${levelling.backgroundMap.minNorthing} .. ${levelling.backgroundMap.maxNorthing}`
+        : '-',
+    ],
+    [],
+    ['Configured Heatmap Trigger Thresholds'],
+    ['Label', 'Threshold (mm)', 'Colour Hex'],
+    ...levelling.heatmap.triggers.map((t) => [t.label, t.thresholdMm, t.color]),
+  ];
+
+  const wsOverview = XLSX.utils.aoa_to_sheet(overviewRows);
+  wsOverview['!cols'] = [{ wch: 32 }, { wch: 28 }, { wch: 16 }];
+  XLSX.utils.book_append_sheet(wb, wsOverview, 'Overview & Triggers');
+
+  const coordRows: ExcelCell[][] = [
+    [
+      'Point ID',
+      'Set',
+      'Easting (m)',
+      'Northing (m)',
+      'Initial Level (m)',
+      'Baseline Level (m)',
+      'Selected Level (m)',
+      'Δ vs Baseline (mm)',
+      'Δ vs Previous (mm)',
+      'Trigger Status',
+      'Notes',
+    ],
+  ];
+
+  for (const r of rows) {
+    const trig = evaluateDisplacementColor(r.deltaBaseMm, levelling.heatmap);
+    coordRows.push([
+      r.point.pointId,
+      r.point.setName,
+      r.point.easting,
+      r.point.northing,
+      r.point.initialLevelM,
+      r.baselineLevelM,
+      r.currentLevelM,
+      r.deltaBaseMm,
+      r.deltaPrevMm,
+      trig.triggerLabel,
+      r.point.notes || '',
+    ]);
+  }
+  const wsCoords = XLSX.utils.aoa_to_sheet(coordRows);
+  wsCoords['!cols'] = [
+    { wch: 14 },
+    { wch: 20 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 26 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsCoords, 'Points & Displacements');
+
+  const ptIds = levelling.points.map((p) => p.pointId);
+  const levelMatrix: ExcelCell[][] = [
+    ['Survey Date & Time', 'Label', 'Operator', ...ptIds],
+  ];
+  const dispMatrix: ExcelCell[][] = [
+    ['Survey Date & Time', 'Label', ...ptIds],
+  ];
+
+  for (const ep of sortedSurveys) {
+    const lvlRow: ExcelCell[] = [
+      formatDateTimeShort(ep.timestamp),
+      ep.label || '',
+      ep.operator || '',
+    ];
+    const dispRow: ExcelCell[] = [
+      formatDateTimeShort(ep.timestamp),
+      ep.label || '',
+    ];
+    for (const pt of levelling.points) {
+      const cur = getPointLevelFromSurvey(ep, pt);
+      const base =
+        getPointLevelFromSurvey(baselineSurvey, pt) ?? pt.initialLevelM;
+      lvlRow.push(cur);
+      dispRow.push(
+        cur !== null && base !== null ? roundPrecision((cur - base) * 1000, 2) : null
+      );
+    }
+    levelMatrix.push(lvlRow);
+    dispMatrix.push(dispRow);
+  }
+
+  const wsLevels = XLSX.utils.aoa_to_sheet(levelMatrix);
+  wsLevels['!cols'] = [{ wch: 20 }, { wch: 22 }, { wch: 16 }, ...ptIds.map(() => ({ wch: 12 }))];
+  XLSX.utils.book_append_sheet(wb, wsLevels, 'Levels History (m)');
+
+  const wsDisp = XLSX.utils.aoa_to_sheet(dispMatrix);
+  wsDisp['!cols'] = [{ wch: 20 }, { wch: 22 }, ...ptIds.map(() => ({ wch: 12 }))];
+  XLSX.utils.book_append_sheet(wb, wsDisp, 'Displacements (mm)');
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const safeName = `${project.name}-Levelling-${dateTag}`
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/_+/g, '_');
+
+  return saveOrShareFile(workbookToUint8Array(wb), `${safeName}.xlsx`, XLSX_MIME, {
+    category: 'excel',
+    projectId: project.id,
+    projectName: project.name,
+    boreholeName: 'Levelling',
+  });
+}

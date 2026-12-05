@@ -22,6 +22,7 @@ const SECTION_LABELS: Record<AppSection, string> = {
   readings: 'Manual Readings',
   ipx: 'IPX Installation',
   crack_meters: 'Crack Meters',
+  manual_monitoring: 'Manual Monitoring',
   shift_report: 'Shift Report',
   reports: 'Saved Reports',
   backup: 'Backup & Sync',
@@ -148,6 +149,7 @@ export function Header({
 
           {activeSection !== 'vwp' &&
             activeSection !== 'crack_meters' &&
+            activeSection !== 'manual_monitoring' &&
             activeSection !== 'shift_report' &&
             activeSection !== 'reports' &&
             activeSection !== 'backup' &&

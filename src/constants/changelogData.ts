@@ -10,6 +10,23 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    revision: 20,
+    version: '1.20',
+    date: '2026-12-05',
+    title: 'Manual Monitoring — 3D Levelling, Background Plans, Trigger Heatmap & Ground Deformation',
+    added: [
+      'Manual Monitoring -> Levelling Section: added a new sidebar section stored per project, complete with an interactive 18-point sample grid across 4 survey epochs and downloadable Excel templates.',
+      '3D Coordinate Site Sketch & Ground Change Surface: plot levelling points in true Easting/Northing coordinates with 3D orbit rotation, Top/Iso/Side camera presets, vertical exaggeration control, zero-datum grid, and an interpolated 3D ground deformation mesh.',
+      'Background Map / Photo Alignment: upload PNG, JPG, WebP, SVG, or Page-1 PDF site drawings alongside optional ESRI World Files (.pgw/.jgw/.wld) or Min/Max Easting/Northing bounds with opacity control.',
+      'Excel ID-Matched Level Uploads: import coordinates first, then upload subsequent Point ID + Level spreadsheets (single-date, date-stamped, or multi-date columns) with a matched/unmatched ID preview before importing.',
+      'Displacement Graphs with Set & Point Toggles: plot Δ vs Baseline (mm), Δ vs Previous (mm), or Reduced Level (m) with dashed trigger reference lines and one-tap Set or individual Point visibility toggles.',
+      'Configurable Heatmap Triggers & Exports: define custom movement thresholds (mm) and colours, and export high-resolution 3D Ground/Heatmap PNGs, Graph PNGs, multi-sheet Excel workbooks, or PDF monitoring reports.',
+    ],
+    changed: [
+      'Updated app version to 1.20 (Revision 20) and Windows desktop installer version to 1.20.0.',
+    ],
+  },
+  {
     revision: 19,
     version: '1.19',
     date: '2026-12-05',

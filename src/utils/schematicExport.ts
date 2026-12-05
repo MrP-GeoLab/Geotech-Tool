@@ -8,12 +8,17 @@ import {
   StrataLayer,
   TellTaleCrackMeter,
   TellTaleReading,
+  LevellingProjectData,
 } from '../types/extensometer';
 import {
   formatDateTimeShort,
   GroutSummary,
   resolveDiaryEntryMaterials,
 } from './calculations';
+import {
+  computeSurveyDisplacements,
+  evaluateDisplacementColor,
+} from './levellingUtils';
 import { ExportResult, saveOrShareFile } from './fileExport';
 
 /**
@@ -3502,3 +3507,307 @@ export async function exportTellTaleReportPdf(params: {
   }
 }
 
+function dataUrlToUint8Array(dataUrl: string): Uint8Array {
+  const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export async function exportLevellingSnapshotPng(params: {
+  dataUrl: string;
+  projectId: string;
+  projectName: string;
+  surveyLabel?: string;
+}): Promise<ExportResult> {
+  try {
+    const bytes = dataUrlToUint8Array(params.dataUrl);
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const labelPart = params.surveyLabel ? `-${params.surveyLabel}` : '';
+    const safeName = `${params.projectName}-Levelling-3D${labelPart}-${dateTag}`
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/_+/g, '_');
+    return saveOrShareFile(bytes, `${safeName}.png`, 'image/png', {
+      category: 'schematic',
+      projectId: params.projectId,
+      projectName: params.projectName,
+      boreholeName: 'Levelling',
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Levelling 3D PNG export failed.',
+    };
+  }
+}
+
+export async function exportLevellingReportPdf(params: {
+  projectId: string;
+  projectName: string;
+  client?: string;
+  levelling: LevellingProjectData;
+  selectedSurveyId?: string;
+  snapshotDataUrl?: string | null;
+}): Promise<ExportResult> {
+  try {
+    const { projectId, projectName, client, levelling, selectedSurveyId, snapshotDataUrl } = params;
+    const computed = computeSurveyDisplacements(levelling, selectedSurveyId);
+    const { sortedSurveys, targetSurvey, baselineSurvey, rows } = computed;
+
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const margin = 12;
+    const contentW = pageW - margin * 2;
+    const footerLimit = pageH - 14;
+    let y = 14;
+
+    const addFooter = () => {
+      const total = doc.getNumberOfPages();
+      for (let p = 1; p <= total; p++) {
+        doc.setPage(p);
+        doc.setDrawColor(226, 232, 240);
+        doc.line(margin, pageH - 10, pageW - margin, pageH - 10);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(
+          toPdfSafeText(`Geotechnical Installation Tool | Manual Monitoring — Levelling (${projectName})`),
+          margin,
+          pageH - 6
+        );
+        doc.text(`Page ${p} of ${total}`, pageW - margin, pageH - 6, { align: 'right' });
+      }
+    };
+
+    // Title Banner
+    doc.setFillColor(15, 23, 42);
+    doc.rect(margin, y, contentW, 18, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(255, 255, 255);
+    doc.text(toPdfSafeText('Manual Monitoring — Levelling Deformation Report'), margin + 4, y + 7.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(203, 213, 225);
+    doc.text(
+      toPdfSafeText(`Project: ${projectName}${client ? ` (${client})` : ''}`),
+      margin + 4,
+      y + 13.5
+    );
+    y += 22;
+
+    // Metadata box
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.rect(margin, y, contentW, 16, 'FD');
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(51, 65, 85);
+    doc.text('Survey Epoch:', margin + 3, y + 5.5);
+    doc.text('Baseline:', margin + 3, y + 11.5);
+    doc.text('Points / Surveys:', margin + contentW * 0.56, y + 5.5);
+    doc.text('3D Ground Exagg.:', margin + contentW * 0.56, y + 11.5);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      toPdfSafeText(
+        targetSurvey
+          ? `${formatDateTimeShort(targetSurvey.timestamp)}${
+              targetSurvey.label ? ` (${targetSurvey.label})` : ''
+            }`
+          : 'Initial Coordinates Only'
+      ),
+      margin + 27,
+      y + 5.5
+    );
+    doc.text(
+      toPdfSafeText(
+        baselineSurvey
+          ? `${formatDateTimeShort(baselineSurvey.timestamp)}${
+              baselineSurvey.label ? ` (${baselineSurvey.label})` : ''
+            }`
+          : 'Initial Point Level'
+      ),
+      margin + 27,
+      y + 11.5
+    );
+    doc.text(
+      `${levelling.points.length} pts / ${sortedSurveys.length} surveys`,
+      margin + contentW * 0.56 + 29,
+      y + 5.5
+    );
+    doc.text(
+      `${levelling.verticalExaggeration}x (${levelling.show3dSurface ? '3D Surface On' : 'Points Only'})`,
+      margin + contentW * 0.56 + 29,
+      y + 11.5
+    );
+    y += 20;
+
+    // 3D Ground Presentation & Heatmap Snapshot
+    if (snapshotDataUrl) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(15, 23, 42);
+      doc.text('1. 3D Site Layout & Ground Movement Presentation', margin, y);
+      y += 3.5;
+
+      const nat = await getImageNaturalSize(snapshotDataUrl);
+      const maxH = 88;
+      let drawW = contentW;
+      let drawH = nat ? drawW / (nat.width / Math.max(1, nat.height)) : 62;
+      if (drawH > maxH) {
+        drawH = maxH;
+        if (nat) drawW = drawH * (nat.width / Math.max(1, nat.height));
+      }
+      const dx = margin + (contentW - drawW) / 2;
+      doc.setDrawColor(203, 213, 225);
+      doc.rect(dx - 0.5, y - 0.5, drawW + 1, drawH + 1);
+      try {
+        doc.addImage(snapshotDataUrl, 'PNG', dx, y, drawW, drawH);
+      } catch {
+        // ignore invalid snapshot
+      }
+      y += drawH + 7;
+    }
+
+    // Trigger thresholds strip
+    if (levelling.heatmap.triggers.length > 0) {
+      if (y + 16 > footerLimit) {
+        doc.addPage('a4', 'portrait');
+        y = 14;
+      }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(51, 65, 85);
+      doc.text('Heatmap Trigger Thresholds:', margin, y);
+      y += 4;
+      let tx = margin;
+      for (const trig of [...levelling.heatmap.triggers].sort((a, b) => a.thresholdMm - b.thresholdMm)) {
+        const cleanHex = trig.color.replace('#', '');
+        const r = Number.parseInt(cleanHex.slice(0, 2), 16) || 100;
+        const g = Number.parseInt(cleanHex.slice(2, 4), 16) || 116;
+        const b = Number.parseInt(cleanHex.slice(4, 6), 16) || 139;
+        doc.setFillColor(r, g, b);
+        doc.rect(tx, y - 2.8, 3.5, 3.5, 'F');
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(15, 23, 42);
+        const lbl = toPdfSafeText(`${trig.label} (>= ${trig.thresholdMm} mm)`);
+        doc.text(lbl, tx + 5, y);
+        tx += doc.getTextWidth(lbl) + 12;
+        if (tx > pageW - margin - 25) {
+          tx = margin;
+          y += 5;
+        }
+      }
+      y += 7;
+    }
+
+    // Points & Displacements Table
+    if (y + 20 > footerLimit) {
+      doc.addPage('a4', 'portrait');
+      y = 14;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text(toPdfSafeText(`2. Levelling Points & Displacements (${rows.length})`), margin, y);
+    y += 4;
+
+    const cols = [
+      { label: 'Point ID', w: 20, align: 'left' as const },
+      { label: 'Set', w: 28, align: 'left' as const },
+      { label: 'Easting', w: 20, align: 'right' as const },
+      { label: 'Northing', w: 20, align: 'right' as const },
+      { label: 'Base (m)', w: 20, align: 'right' as const },
+      { label: 'Level (m)', w: 20, align: 'right' as const },
+      { label: 'dBase (mm)', w: 20, align: 'right' as const },
+      { label: 'dPrev (mm)', w: 20, align: 'right' as const },
+      { label: 'Status', w: contentW - 168, align: 'left' as const },
+    ];
+
+    const drawHeader = () => {
+      doc.setFillColor(226, 232, 240);
+      doc.rect(margin, y, contentW, 6.2, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      doc.setTextColor(30, 41, 59);
+      let cx = margin;
+      for (const c of cols) {
+        const px = c.align === 'right' ? cx + c.w - 1.5 : cx + 1.5;
+        doc.text(c.label, px, y + 4.3, { align: c.align });
+        cx += c.w;
+      }
+      y += 6.5;
+    };
+
+    drawHeader();
+
+    const fmtDelta = (v: number | null) =>
+      v !== null && Number.isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(1)}` : '-';
+
+    rows.forEach((r, idx) => {
+      if (y + 6.5 > footerLimit) {
+        doc.addPage('a4', 'portrait');
+        y = 14;
+        drawHeader();
+      }
+      if (idx % 2 === 1) {
+        doc.setFillColor(248, 250, 252);
+        doc.rect(margin, y - 0.3, contentW, 5.8, 'F');
+      }
+      const evalColor = evaluateDisplacementColor(r.deltaBaseMm, levelling.heatmap);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.2);
+      doc.setTextColor(15, 23, 42);
+      const vals = [
+        toPdfSafeText(r.point.pointId.slice(0, 12)),
+        toPdfSafeText((r.point.setName || '').slice(0, 18)),
+        r.point.easting.toFixed(2),
+        r.point.northing.toFixed(2),
+        r.baselineLevelM !== null ? r.baselineLevelM.toFixed(4) : '-',
+        r.currentLevelM !== null ? r.currentLevelM.toFixed(4) : '-',
+        fmtDelta(r.deltaBaseMm),
+        fmtDelta(r.deltaPrevMm),
+        toPdfSafeText(evalColor.triggerLabel),
+      ];
+      let cx = margin;
+      cols.forEach((c, cIdx) => {
+        const px = c.align === 'right' ? cx + c.w - 1.5 : cx + 1.5;
+        doc.text(vals[cIdx], px, y + 3.8, { align: c.align });
+        cx += c.w;
+      });
+      y += 5.8;
+    });
+
+    addFooter();
+
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const safeName = `${projectName}-Levelling-Report-${dateTag}`
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/_+/g, '_');
+
+    const pdfBytes = new Uint8Array(doc.output('arraybuffer'));
+    return saveOrShareFile(pdfBytes, `${safeName}.pdf`, 'application/pdf', {
+      category: 'other',
+      projectId,
+      projectName,
+      boreholeName: 'Levelling',
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Levelling Report PDF export failed.',
+    };
+  }
+}

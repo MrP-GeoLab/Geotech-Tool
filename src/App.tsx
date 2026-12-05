@@ -15,7 +15,9 @@ import {
   DeltaUnit,
   InstallationSubView,
   IpxInstallationData,
+  LevellingProjectData,
   MagExInstallationData,
+  ManualMonitoringSubView,
   Project,
   ReadingSession,
   ReadingUnit,
@@ -62,6 +64,7 @@ import {
 } from './components/VwpInstallationView';
 import { IpxInstallationView } from './components/IpxInstallationView';
 import { CrackMetersView } from './components/CrackMetersView';
+import { LevellingView } from './components/LevellingView';
 import { ShiftReportView } from './components/ShiftReportView';
 import { SavedReportsView } from './components/SavedReportsView';
 import { ChangelogView } from './components/ChangelogView';
@@ -117,6 +120,8 @@ export default function App() {
     useState<InstallationSubView>('schematic');
   const [activeCrackMeterView, setActiveCrackMeterView] =
     useState<CrackMeterSubView>('tell_tale');
+  const [activeManualMonitoringView, setActiveManualMonitoringView] =
+    useState<ManualMonitoringSubView>('levelling');
   const [activeView, setActiveView] = useState<AppView>('readings');
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
@@ -242,6 +247,7 @@ export default function App() {
       : activeSection === 'ipx'
       ? ipxBorehole
       : activeSection === 'crack_meters' ||
+        activeSection === 'manual_monitoring' ||
         activeSection === 'shift_report' ||
         activeSection === 'reports' ||
         activeSection === 'backup' ||
@@ -293,6 +299,13 @@ export default function App() {
   const handleSelectCrackMeterView = (view: CrackMeterSubView) => {
     setActiveSection('crack_meters');
     setActiveCrackMeterView(view);
+    setIsEntryOpen(false);
+    setEditingReading(null);
+  };
+
+  const handleSelectManualMonitoringView = (view: ManualMonitoringSubView) => {
+    setActiveSection('manual_monitoring');
+    setActiveManualMonitoringView(view);
     setIsEntryOpen(false);
     setEditingReading(null);
   };
@@ -854,6 +867,19 @@ export default function App() {
     }));
   };
 
+  // Manual Monitoring -> Levelling save handler
+  const handleSaveLevellingData = (
+    projectId: string,
+    levellingData: LevellingProjectData
+  ) => {
+    setDatabase((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId ? { ...p, levellingData } : p
+      ),
+    }));
+  };
+
   // Move Shift Report between projects
   const handleMoveShiftReport = (
     report: ShiftReport,
@@ -1305,11 +1331,13 @@ export default function App() {
           activeInstallationView={activeInstallationView}
           activeVwpView={activeVwpView}
           activeCrackMeterView={activeCrackMeterView}
+          activeManualMonitoringView={activeManualMonitoringView}
           activeView={activeView}
           onSelectSection={handleSelectSection}
           onSelectInstallationView={handleSelectInstallationView}
           onSelectVwpView={handleSelectVwpView}
           onSelectCrackMeterView={handleSelectCrackMeterView}
+          onSelectManualMonitoringView={handleSelectManualMonitoringView}
           onSelectView={handleSelectView}
           projects={database.projects}
           activeProjectId={activeProject?.id ?? null}
@@ -1545,6 +1573,43 @@ export default function App() {
                   onSelectSubView={setActiveCrackMeterView}
                   onUpdateProjectCrackMeters={handleUpdateProjectCrackMeters}
                   onShowToast={showToast}
+                />
+              )}
+            </>
+          )}
+
+          {/* Manual Monitoring (Levelling) */}
+          {activeSection === 'manual_monitoring' && (
+            <>
+              {!activeProject ? (
+                <div className="rounded-xl border border-slate-200 bg-white p-8 sm:p-10 text-center">
+                  <h1 className="text-lg font-bold text-slate-900">
+                    Select or create a project
+                  </h1>
+                  <p className="mt-2 text-sm sm:text-base text-slate-600 max-w-md mx-auto">
+                    Open Menu &amp; Projects to select or create a project for Manual
+                    Monitoring and 3D Levelling surveys.
+                  </p>
+                  <div className="mt-5">
+                    <button
+                      type="button"
+                      onClick={() => setIsSidebarOpen(true)}
+                      className="min-h-[44px] rounded-xl bg-sky-600 px-5 text-sm font-semibold text-white hover:bg-sky-700"
+                    >
+                      Open Menu &amp; Projects
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <LevellingView
+                  key={`levelling-${activeProject.id}`}
+                  project={activeProject}
+                  projects={database.projects}
+                  onSelectProject={handleSelectProject}
+                  onCreateProject={handleCreateProject}
+                  onDeleteProject={handleDeleteProject}
+                  onSaveLevellingData={handleSaveLevellingData}
+                  onNotify={showToast}
                 />
               )}
             </>

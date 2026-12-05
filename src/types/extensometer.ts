@@ -424,6 +424,78 @@ export interface TellTaleCrackMeter {
   readings: TellTaleReading[];
 }
 
+export interface LevellingPoint {
+  id: string;
+  pointId: string;
+  setName: string;
+  easting: number;
+  northing: number;
+  initialLevelM: number | null;
+  notes?: string;
+}
+
+export interface LevellingSurveyEpoch {
+  id: string;
+  timestamp: string;
+  label?: string;
+  operator?: string;
+  levelsByPointId: Record<string, number | null>;
+  notes?: string;
+}
+
+export interface LevellingBackgroundMap {
+  dataUrl: string;
+  fileName: string;
+  widthPx: number;
+  heightPx: number;
+  sizeKb: number;
+  minEasting: number;
+  maxEasting: number;
+  minNorthing: number;
+  maxNorthing: number;
+  opacity: number;
+  georeferenced: boolean;
+}
+
+export interface LevellingTriggerLevel {
+  id: string;
+  label: string;
+  thresholdMm: number;
+  color: string;
+}
+
+export interface LevellingHeatmapConfig {
+  enabled: boolean;
+  mode: 'abs' | 'signed';
+  smoothGradient: boolean;
+  triggers: LevellingTriggerLevel[];
+}
+
+export interface LevellingReferenceLine {
+  id: string;
+  label: string;
+  startE: number;
+  startN: number;
+  endE: number;
+  endN: number;
+  color: string;
+}
+
+export interface LevellingProjectData {
+  points: LevellingPoint[];
+  surveys: LevellingSurveyEpoch[];
+  referenceLines?: LevellingReferenceLine[];
+  connectSetLines?: boolean;
+  baselineSurveyId?: string;
+  backgroundMap?: LevellingBackgroundMap;
+  heatmap: LevellingHeatmapConfig;
+  verticalExaggeration: number;
+  show3dSurface: boolean;
+  showZeroPlane: boolean;
+  showWireframe: boolean;
+  showPointLabels: boolean;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -433,6 +505,7 @@ export interface Project {
   boreholes: Borehole[];
   shiftReports?: ShiftReport[];
   tellTaleCrackMeters?: TellTaleCrackMeter[];
+  levellingData?: LevellingProjectData;
 }
 
 export interface AppDatabase {
@@ -457,6 +530,7 @@ export type AppSection =
   | 'readings'
   | 'ipx'
   | 'crack_meters'
+  | 'manual_monitoring'
   | 'shift_report'
   | 'reports'
   | 'backup'
@@ -465,5 +539,7 @@ export type AppSection =
 export type InstallationSubView = 'schematic' | 'grout' | 'diary';
 
 export type CrackMeterSubView = 'tell_tale';
+
+export type ManualMonitoringSubView = 'levelling';
 
 export type AppView = 'readings' | 'profile' | 'graphs' | 'import';
