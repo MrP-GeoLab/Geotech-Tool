@@ -28,4 +28,4 @@ nsis:
 publish:
   provider: github
   owner: MrP-GeoLab
-  repo: geotech-tool
+  repo: Geotech-Tool
