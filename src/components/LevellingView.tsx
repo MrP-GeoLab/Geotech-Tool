@@ -1,9 +1,13 @@
-import { ChangeEvent, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Box,
+  Check,
   CheckCircle2,
+  Crosshair,
   Download,
+  Eye,
   FileDown,
   FileSpreadsheet,
   FileUp,
@@ -21,6 +25,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  LevellingBackgroundMap,
   LevellingHeatmapConfig,
   LevellingPoint,
   LevellingProjectData,
@@ -35,6 +40,7 @@ import {
   createDefaultLevellingData,
   createSampleLevellingData,
   evaluateDisplacementColor,
+  getLevellingBackgroundMaps,
   normalizePointKey,
   ParsedLevelsUploadResult,
   parseLevellingCoordinatesExcel,
@@ -42,6 +48,7 @@ import {
   parseWorldFileText,
   processBackgroundMapFile,
   sortSurveysChronologically,
+  withUpdatedBackgroundMaps,
 } from '../utils/levellingUtils';
 import { formatDateTimeShort, roundPrecision, toLocalDateTimeInputValue } from '../utils/calculations';
 import {
@@ -53,6 +60,7 @@ import {
   exportLevellingReportPdf,
   exportLevellingSnapshotPng,
 } from '../utils/schematicExport';
+import { BackgroundMapAlignerModal } from './BackgroundMapAlignerModal';
 import { Levelling3DViewer } from './Levelling3DViewer';
 import { LevellingGraphsView } from './LevellingGraphsView';
 
@@ -63,6 +71,11 @@ interface LevellingViewProps {
   onCreateProject: (name: string, unit: ReadingUnit, client?: string) => void;
   onDeleteProject: (projectId: string) => void;
   onSaveLevellingData: (projectId: string, data: LevellingProjectData) => void;
+  onMoveLevellingData?: (
+    fromProjectId: string,
+    toProjectId: string,
+    mode: 'replace' | 'merge'
+  ) => void;
   onNotify: (message: string) => void;
 }
 
@@ -75,6 +88,7 @@ export function LevellingView({
   onCreateProject,
   onDeleteProject,
   onSaveLevellingData,
+  onMoveLevellingData,
   onNotify,
 }: LevellingViewProps) {
   const data = useMemo<LevellingProjectData>(
@@ -89,6 +103,7 @@ export function LevellingView({
   const [hiddenSinglePointIds, setHiddenSinglePointIds] = useState<Set<string>>(
     () => new Set()
   );
+  const [hiddenSurveyIds, setHiddenSurveyIds] = useState<Set<string>>(() => new Set());
 
   // Project Switcher & CRUD
   const [showNewProjForm, setShowNewProjForm] = useState(false);
@@ -96,6 +111,8 @@ export function LevellingView({
   const [newProjClient, setNewProjClient] = useState('');
   const [confirmDeleteProj, setConfirmDeleteProj] = useState(false);
   const [confirmClearLevelling, setConfirmClearLevelling] = useState(false);
+  const [showMoveProjPanel, setShowMoveProjPanel] = useState(false);
+  const [moveTargetProjId, setMoveTargetProjId] = useState('');
 
   // Import state
   const coordInputRef = useRef<HTMLInputElement | null>(null);
@@ -103,9 +120,21 @@ export function LevellingView({
   const mapInputRef = useRef<HTMLInputElement | null>(null);
   const worldFileInputRef = useRef<HTMLInputElement | null>(null);
   const capture3dFnRef = useRef<(() => string | null) | null>(null);
+  const last3dSnapshotRef = useRef<string | null>(null);
 
   const [pendingMapFile, setPendingMapFile] = useState<File | null>(null);
+  const [stagedMap, setStagedMap] = useState<LevellingBackgroundMap | null>(null);
+  const [editingMapId, setEditingMapId] = useState<string | null>(null);
+  const [replaceTargetMapId, setReplaceTargetMapId] = useState<string | null>(null);
   const [mapLoading, setMapLoading] = useState(false);
+  const [mapNameStr, setMapNameStr] = useState('');
+  const [minEStr, setMinEStr] = useState('0');
+  const [maxEStr, setMaxEStr] = useState('50');
+  const [minNStr, setMinNStr] = useState('0');
+  const [maxNStr, setMaxNStr] = useState('50');
+  const [mapOpacityPct, setMapOpacityPct] = useState(100);
+  const [mapContrastBoost, setMapContrastBoost] = useState(false);
+  const [alignerOpen, setAlignerOpen] = useState(false);
 
   const [levelsModal, setLevelsModal] = useState<{
     parsed: ParsedLevelsUploadResult;
@@ -235,11 +264,109 @@ export function LevellingView({
     [computed.rows, selectedPointId]
   );
 
+  const { maps: savedBgMaps, activeMap: activeBgMap } = useMemo(
+    () => getLevellingBackgroundMaps(data),
+    [data]
+  );
+
+  const editingBgMap = useMemo(() => {
+    if (savedBgMaps.length === 0) return undefined;
+    if (editingMapId) {
+      const found = savedBgMaps.find((m) => m.id === editingMapId);
+      if (found) return found;
+    }
+    return activeBgMap ?? savedBgMaps[0];
+  }, [savedBgMaps, editingMapId, activeBgMap]);
+
   const hasAnyLevellingContent =
     data.points.length > 0 ||
     data.surveys.length > 0 ||
-    Boolean(data.backgroundMap) ||
+    savedBgMaps.length > 0 ||
     referenceLines.length > 0;
+
+  useEffect(() => {
+    setHiddenSetNames(new Set());
+    setHiddenSinglePointIds(new Set());
+    setHiddenSurveyIds(new Set());
+    setStagedMap(null);
+    setPendingMapFile(null);
+    setReplaceTargetMapId(null);
+    setAlignerOpen(false);
+    last3dSnapshotRef.current = null;
+    setEditingMapId(activeBgMap?.id ?? savedBgMaps[0]?.id ?? null);
+    // Reset selection state only when switching active project
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id]);
+
+  // Populate editor fields from selected saved map whenever not actively staging a new upload
+  useEffect(() => {
+    if (stagedMap) return;
+    if (editingBgMap) {
+      setMapNameStr(
+        editingBgMap.name || editingBgMap.fileName.replace(/\.[^/.]+$/, '') || 'Site Map'
+      );
+      setMinEStr(String(editingBgMap.minEasting));
+      setMaxEStr(String(editingBgMap.maxEasting));
+      setMinNStr(String(editingBgMap.minNorthing));
+      setMaxNStr(String(editingBgMap.maxNorthing));
+      setMapOpacityPct(Math.round((editingBgMap.opacity ?? 1) * 100));
+      setMapContrastBoost(Boolean(editingBgMap.contrastBoost));
+    } else {
+      setMapNameStr('');
+      setMinEStr(String(pointBounds.minEasting));
+      setMaxEStr(String(pointBounds.maxEasting));
+      setMinNStr(String(pointBounds.minNorthing));
+      setMaxNStr(String(pointBounds.maxNorthing));
+      setMapOpacityPct(100);
+      setMapContrastBoost(false);
+    }
+  }, [stagedMap, editingBgMap, pointBounds]);
+
+  const draftPreviewMap = stagedMap ?? editingBgMap ?? null;
+
+  const hasUnappliedMapChanges = useMemo(() => {
+    if (stagedMap) return true;
+    if (!editingBgMap) return false;
+    const e0 = Number(minEStr);
+    const e1 = Number(maxEStr);
+    const n0 = Number(minNStr);
+    const n1 = Number(maxNStr);
+    if (![e0, e1, n0, n1].every(Number.isFinite)) return true;
+    const nMinE = Math.min(e0, e1);
+    const nMaxE = Math.max(e0, e1);
+    const nMinN = Math.min(n0, n1);
+    const nMaxN = Math.max(n0, n1);
+    const currentName =
+      editingBgMap.name || editingBgMap.fileName.replace(/\.[^/.]+$/, '');
+    const draftName = mapNameStr.trim() || currentName;
+    return (
+      draftName !== currentName ||
+      Math.abs(nMinE - editingBgMap.minEasting) > 1e-6 ||
+      Math.abs(nMaxE - editingBgMap.maxEasting) > 1e-6 ||
+      Math.abs(nMinN - editingBgMap.minNorthing) > 1e-6 ||
+      Math.abs(nMaxN - editingBgMap.maxNorthing) > 1e-6 ||
+      Math.abs(mapOpacityPct / 100 - editingBgMap.opacity) > 0.015 ||
+      mapContrastBoost !== Boolean(editingBgMap.contrastBoost)
+    );
+  }, [
+    stagedMap,
+    editingBgMap,
+    mapNameStr,
+    minEStr,
+    maxEStr,
+    minNStr,
+    maxNStr,
+    mapOpacityPct,
+    mapContrastBoost,
+  ]);
+
+  const switchLevellingTab = (nextTab: LevellingTab) => {
+    if (activeTab === 'view3d' && nextTab !== 'view3d') {
+      const snap = capture3dFnRef.current?.();
+      if (snap) last3dSnapshotRef.current = snap;
+    }
+    setActiveTab(nextTab);
+  };
 
   // Handlers
   const handleCreateLevellingProject = (e: React.FormEvent) => {
@@ -422,20 +549,39 @@ export function LevellingView({
 
   const handleUploadBackgroundMap = async (
     file: File,
-    worldFile?: File | null
+    worldFile?: File | null,
+    targetReplaceId?: string | null
   ) => {
     setMapLoading(true);
     try {
-      const bg = await processBackgroundMapFile(file, pointBounds, worldFile);
-      updateData((prev) => ({
-        ...prev,
-        backgroundMap: bg,
-      }));
-      setPendingMapFile(null);
+      const processed = await processBackgroundMapFile(file, pointBounds, worldFile);
+      const replaceTarget =
+        targetReplaceId !== undefined ? targetReplaceId : replaceTargetMapId;
+      const existingTarget = replaceTarget
+        ? savedBgMaps.find((m) => m.id === replaceTarget)
+        : undefined;
+      const bg: LevellingBackgroundMap = existingTarget
+        ? {
+            ...processed,
+            id: existingTarget.id,
+            name: existingTarget.name || processed.name,
+          }
+        : processed;
+
+      setStagedMap(bg);
+      setMapNameStr(
+        bg.name || bg.fileName.replace(/\.[^/.]+$/, '') || 'Background Map'
+      );
+      setMinEStr(String(bg.minEasting));
+      setMaxEStr(String(bg.maxEasting));
+      setMinNStr(String(bg.minNorthing));
+      setMaxNStr(String(bg.maxNorthing));
+      setMapOpacityPct(Math.round((bg.opacity ?? 1) * 100));
+      setMapContrastBoost(Boolean(bg.contrastBoost));
       onNotify(
         bg.georeferenced
-          ? `Loaded georeferenced drawing "${bg.fileName}" (${bg.sizeKb} KB)`
-          : `Loaded background "${bg.fileName}" — set corner Easting/Northing below if needed`
+          ? `Prepared "${bg.fileName}" with World File bounds — click Accept & Show on 3D Sketch`
+          : `Prepared "${bg.fileName}" — enter bounds or click "Align by 2 Points (CAD / Survey Grid)"`
       );
     } catch (err) {
       onNotify(
@@ -443,6 +589,74 @@ export function LevellingView({
       );
     } finally {
       setMapLoading(false);
+    }
+  };
+
+  const handleAcceptBackgroundMap = (goTo3d: boolean) => {
+    const sourceMap = stagedMap ?? editingBgMap;
+    if (!sourceMap) return;
+
+    const e0 = Number(minEStr.trim().replace(',', '.'));
+    const e1 = Number(maxEStr.trim().replace(',', '.'));
+    const n0 = Number(minNStr.trim().replace(',', '.'));
+    const n1 = Number(maxNStr.trim().replace(',', '.'));
+    if (![e0, e1, n0, n1].every(Number.isFinite)) {
+      onNotify('Enter valid numeric Easting and Northing min/max coordinates.');
+      return;
+    }
+    if (Math.abs(e1 - e0) < 0.01 || Math.abs(n1 - n0) < 0.01) {
+      onNotify('Min and Max coordinates must span at least 0.01 m.');
+      return;
+    }
+
+    const nMinE = Math.min(e0, e1);
+    const nMaxE = Math.max(e0, e1);
+    const nMinN = Math.min(n0, n1);
+    const nMaxN = Math.max(n0, n1);
+    const boundsUnchanged =
+      Math.abs(nMinE - sourceMap.minEasting) < 1e-4 &&
+      Math.abs(nMaxE - sourceMap.maxEasting) < 1e-4 &&
+      Math.abs(nMinN - sourceMap.minNorthing) < 1e-4 &&
+      Math.abs(nMaxN - sourceMap.maxNorthing) < 1e-4;
+
+    const layerId = sourceMap.id || `bg-${Date.now()}`;
+    const layerName =
+      mapNameStr.trim() ||
+      sourceMap.name ||
+      sourceMap.fileName.replace(/\.[^/.]+$/, '') ||
+      'Site Map';
+
+    const accepted: LevellingBackgroundMap = {
+      ...sourceMap,
+      id: layerId,
+      name: layerName,
+      minEasting: nMinE,
+      maxEasting: nMaxE,
+      minNorthing: nMinN,
+      maxNorthing: nMaxN,
+      centerEasting: boundsUnchanged ? sourceMap.centerEasting : undefined,
+      centerNorthing: boundsUnchanged ? sourceMap.centerNorthing : undefined,
+      worldWidthM: boundsUnchanged ? sourceMap.worldWidthM : undefined,
+      worldHeightM: boundsUnchanged ? sourceMap.worldHeightM : undefined,
+      rotationDeg: boundsUnchanged ? sourceMap.rotationDeg : undefined,
+      opacity: Math.max(0.15, Math.min(1, mapOpacityPct / 100)),
+      contrastBoost: mapContrastBoost,
+    };
+
+    const nextList = savedBgMaps.some((m) => m.id === layerId)
+      ? savedBgMaps.map((m) => (m.id === layerId ? accepted : m))
+      : [...savedBgMaps, accepted];
+
+    updateData((prev) => withUpdatedBackgroundMaps(prev, nextList, layerId));
+    setEditingMapId(layerId);
+    setStagedMap(null);
+    setPendingMapFile(null);
+    setReplaceTargetMapId(null);
+    if (goTo3d) {
+      setActiveTab('view3d');
+      onNotify(`Accepted "${layerName}" on 3D Site Sketch`);
+    } else {
+      onNotify(`Saved background layer "${layerName}"`);
     }
   };
 
@@ -478,9 +692,19 @@ export function LevellingView({
     });
   };
 
+  const handleToggleSurveyId = (surveyId: string) => {
+    setHiddenSurveyIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(surveyId)) next.delete(surveyId);
+      else next.add(surveyId);
+      return next;
+    });
+  };
+
   const handleShowAllPoints = () => {
     setHiddenSetNames(new Set());
     setHiddenSinglePointIds(new Set());
+    setHiddenSurveyIds(new Set());
   };
 
   const handleHideAllPoints = () => {
@@ -672,7 +896,11 @@ export function LevellingView({
   };
 
   const handleExportPdf = async () => {
-    const snapshot = capture3dFnRef.current?.() ?? null;
+    const liveSnapshot = capture3dFnRef.current?.() ?? null;
+    if (liveSnapshot) {
+      last3dSnapshotRef.current = liveSnapshot;
+    }
+    const snapshot = liveSnapshot ?? last3dSnapshotRef.current;
     const res = await exportLevellingReportPdf({
       projectId: project.id,
       projectName: project.name,
@@ -680,6 +908,8 @@ export function LevellingView({
       levelling: data,
       selectedSurveyId: effectiveSelectedSurveyId || undefined,
       snapshotDataUrl: snapshot,
+      hiddenPointIds: effectiveHiddenPointIds,
+      hiddenSurveyIds,
     });
     onNotify(res.message);
   };
@@ -738,34 +968,42 @@ export function LevellingView({
           const wf = e.target.files?.[0];
           e.target.value = '';
           if (wf && pendingMapFile) {
-            void handleUploadBackgroundMap(pendingMapFile, wf);
-          } else if (wf && data.backgroundMap) {
+            void handleUploadBackgroundMap(pendingMapFile, wf, replaceTargetMapId);
+          } else if (wf && draftPreviewMap) {
             void wf.text().then((txt) => {
               const parsed = parseWorldFileText(txt);
-              if (!parsed || !data.backgroundMap) {
+              if (!parsed) {
                 onNotify('Could not read 6-line World File values.');
                 return;
               }
               const x0 = parsed.topLeftEasting;
-              const x1 = parsed.topLeftEasting + parsed.pixelWidthM * data.backgroundMap.widthPx;
+              const x1 = parsed.topLeftEasting + parsed.pixelWidthM * draftPreviewMap.widthPx;
               const y0 = parsed.topLeftNorthing;
-              const y1 = parsed.topLeftNorthing + parsed.pixelHeightM * data.backgroundMap.heightPx;
-              updateData((prev) =>
-                prev.backgroundMap
-                  ? {
-                      ...prev,
-                      backgroundMap: {
-                        ...prev.backgroundMap,
-                        minEasting: Math.min(x0, x1),
-                        maxEasting: Math.max(x0, x1),
-                        minNorthing: Math.min(y0, y1),
-                        maxNorthing: Math.max(y0, y1),
-                        georeferenced: true,
-                      },
-                    }
-                  : prev
+              const y1 = parsed.topLeftNorthing + parsed.pixelHeightM * draftPreviewMap.heightPx;
+              const nMinE = Math.min(x0, x1);
+              const nMaxE = Math.max(x0, x1);
+              const nMinN = Math.min(y0, y1);
+              const nMaxN = Math.max(y0, y1);
+              setMinEStr(String(nMinE));
+              setMaxEStr(String(nMaxE));
+              setMinNStr(String(nMinN));
+              setMaxNStr(String(nMaxN));
+              setStagedMap({
+                ...draftPreviewMap,
+                minEasting: nMinE,
+                maxEasting: nMaxE,
+                minNorthing: nMinN,
+                maxNorthing: nMaxN,
+                centerEasting: undefined,
+                centerNorthing: undefined,
+                worldWidthM: undefined,
+                worldHeightM: undefined,
+                rotationDeg: undefined,
+                georeferenced: true,
+              });
+              onNotify(
+                'Loaded World File bounds into draft — click Accept & Show on 3D Sketch to apply'
               );
-              onNotify('Applied World File bounds to background drawing');
             });
           }
         }}
@@ -845,6 +1083,7 @@ export function LevellingView({
                 onSelectProject(e.target.value);
                 setConfirmDeleteProj(false);
                 setConfirmClearLevelling(false);
+                setShowMoveProjPanel(false);
               }}
               className="min-h-[38px] max-w-xs rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900 focus:border-sky-600 focus:outline-none"
             >
@@ -863,6 +1102,7 @@ export function LevellingView({
               onClick={() => {
                 setShowNewProjForm((v) => !v);
                 setConfirmDeleteProj(false);
+                setShowMoveProjPanel(false);
               }}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 text-xs sm:text-sm font-semibold text-sky-900 hover:bg-sky-100"
             >
@@ -882,17 +1122,47 @@ export function LevellingView({
                 <span>Load Example Grid</span>
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmClearLevelling((v) => !v);
-                  setConfirmDeleteProj(false);
-                }}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Clear Levelling Data</span>
-              </button>
+              <>
+                {projects.length > 1 && onMoveLevellingData && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const others = projects.filter((p) => p.id !== project.id);
+                      setShowMoveProjPanel((prev) => {
+                        const next = !prev;
+                        if (next && (!moveTargetProjId || moveTargetProjId === project.id) && others[0]) {
+                          setMoveTargetProjId(others[0].id);
+                        }
+                        return next;
+                      });
+                      setConfirmClearLevelling(false);
+                      setConfirmDeleteProj(false);
+                    }}
+                    title="Move this levelling dataset to another project"
+                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                      showMoveProjPanel
+                        ? 'border-sky-600 bg-sky-50 text-sky-900'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5 text-sky-700" />
+                    <span>Move to Project</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmClearLevelling((v) => !v);
+                    setConfirmDeleteProj(false);
+                    setShowMoveProjPanel(false);
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Clear Levelling Data</span>
+                </button>
+              </>
             )}
 
             {projects.length > 1 && (
@@ -901,6 +1171,7 @@ export function LevellingView({
                 onClick={() => {
                   setConfirmDeleteProj((v) => !v);
                   setConfirmClearLevelling(false);
+                  setShowMoveProjPanel(false);
                 }}
                 className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100"
               >
@@ -1014,6 +1285,113 @@ export function LevellingView({
             </div>
           </div>
         )}
+
+        {/* Inline Move Levelling Data to Project */}
+        {showMoveProjPanel &&
+          onMoveLevellingData &&
+          (() => {
+            const otherProjects = projects.filter((p) => p.id !== project.id);
+            if (otherProjects.length === 0) return null;
+            const targetProj =
+              otherProjects.find((p) => p.id === moveTargetProjId) ??
+              otherProjects[0];
+            const targetPtCount = targetProj.levellingData?.points.length ?? 0;
+            const targetSurveyCount = targetProj.levellingData?.surveys.length ?? 0;
+            const targetHasExisting =
+              targetPtCount > 0 ||
+              targetSurveyCount > 0 ||
+              Boolean(targetProj.levellingData?.backgroundMap) ||
+              (targetProj.levellingData?.backgroundMaps?.length ?? 0) > 0;
+
+            return (
+              <div className="rounded-xl border border-sky-200 bg-sky-50/75 p-3 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                    <span className="font-bold uppercase tracking-wider text-sky-950 whitespace-nowrap">
+                      Move levelling data to:
+                    </span>
+                    <select
+                      aria-label="Target project for moving levelling data"
+                      value={targetProj.id}
+                      onChange={(e) => setMoveTargetProjId(e.target.value)}
+                      className="min-h-[36px] flex-1 max-w-sm rounded-lg border border-sky-300 bg-white px-3 text-sm font-semibold text-slate-900 focus:border-sky-600 focus:outline-none"
+                    >
+                      {otherProjects.map((p) => {
+                        const pts = p.levellingData?.points.length ?? 0;
+                        return (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({pts} pts)
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowMoveProjPanel(false)}
+                      className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-3 font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+
+                    {!targetHasExisting ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onMoveLevellingData(project.id, targetProj.id, 'replace');
+                          setShowMoveProjPanel(false);
+                        }}
+                        className="min-h-[36px] rounded-lg bg-sky-600 px-3.5 font-semibold text-white hover:bg-sky-700"
+                      >
+                        Move to {targetProj.name}
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onMoveLevellingData(project.id, targetProj.id, 'merge');
+                            setShowMoveProjPanel(false);
+                          }}
+                          className="min-h-[36px] rounded-lg border border-sky-300 bg-white px-3 font-semibold text-sky-900 hover:bg-sky-100"
+                        >
+                          Merge Points &amp; Surveys
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onMoveLevellingData(project.id, targetProj.id, 'replace');
+                            setShowMoveProjPanel(false);
+                          }}
+                          className="min-h-[36px] rounded-lg bg-amber-600 px-3 font-semibold text-white hover:bg-amber-700"
+                        >
+                          Replace Target Data
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-slate-600">
+                  {targetHasExisting ? (
+                    <span className="text-amber-900 font-medium">
+                      {targetProj.name} already has {targetPtCount} point(s) and{' '}
+                      {targetSurveyCount} survey epoch(s). Choose Merge or Replace.
+                    </span>
+                  ) : (
+                    <>
+                      Moves all levelling points, surveys, reference lines, heatmap
+                      triggers, and background map out of{' '}
+                      <strong>{project.name}</strong> (MagEx/VWP/Shift Reports stay
+                      untouched).
+                    </>
+                  )}
+                </p>
+              </div>
+            );
+          })()}
       </div>
 
       {/* Telemetry Summary Strip (always visible) */}
@@ -1040,9 +1418,15 @@ export function LevellingView({
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-          <div className="text-xs font-medium text-slate-500">Background Plan</div>
+          <div className="text-xs font-medium text-slate-500">
+            Background Layers ({savedBgMaps.length})
+          </div>
           <div className="mt-1 text-sm font-mono font-semibold text-slate-900 truncate">
-            {data.backgroundMap ? data.backgroundMap.fileName : 'None loaded'}
+            {activeBgMap
+              ? activeBgMap.name || activeBgMap.fileName
+              : savedBgMaps.length > 0
+              ? `Hidden (${savedBgMaps.length} saved)`
+              : 'None loaded'}
           </div>
         </div>
       </div>
@@ -1062,7 +1446,7 @@ export function LevellingView({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => switchLevellingTab(tab.id)}
               className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg px-2.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
                 activeTab === tab.id
                   ? 'bg-sky-50 text-sky-900 border border-sky-200'
@@ -1195,7 +1579,7 @@ export function LevellingView({
                   <button
                     type="button"
                     onClick={() => {
-                      setActiveTab('data');
+                      switchLevellingTab('data');
                       setShowAddLine(true);
                     }}
                     className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
@@ -1205,7 +1589,7 @@ export function LevellingView({
 
                   <button
                     type="button"
-                    onClick={() => setActiveTab('map_triggers')}
+                    onClick={() => switchLevellingTab('map_triggers')}
                     className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   >
                     Edit Map / Triggers
@@ -1225,9 +1609,17 @@ export function LevellingView({
                     ? formatDateTimeShort(computed.baselineSurvey.timestamp)
                     : 'Initial Level'
                 }
-                backgroundMap={data.backgroundMap}
+                backgroundMap={activeBgMap}
+                backgroundMaps={savedBgMaps}
+                activeBackgroundMapId={data.activeBackgroundMapId}
+                onSelectBackgroundMapId={(mapId) => {
+                  updateData((prev) =>
+                    withUpdatedBackgroundMaps(prev, savedBgMaps, mapId)
+                  );
+                }}
                 heatmap={data.heatmap}
                 verticalExaggeration={data.verticalExaggeration}
+                surfaceOpacity={data.surfaceOpacity}
                 show3dSurface={data.show3dSurface}
                 showZeroPlane={data.showZeroPlane}
                 showWireframe={data.showWireframe}
@@ -1242,6 +1634,7 @@ export function LevellingView({
                     ...prev,
                     verticalExaggeration:
                       patch.verticalExaggeration ?? prev.verticalExaggeration,
+                    surfaceOpacity: patch.surfaceOpacity ?? prev.surfaceOpacity,
                     show3dSurface: patch.show3dSurface ?? prev.show3dSurface,
                     showZeroPlane: patch.showZeroPlane ?? prev.showZeroPlane,
                     showWireframe: patch.showWireframe ?? prev.showWireframe,
@@ -1333,8 +1726,10 @@ export function LevellingView({
           levelling={data}
           hiddenSetNames={hiddenSetNames}
           hiddenPointIds={hiddenSinglePointIds}
+          hiddenSurveyIds={hiddenSurveyIds}
           onToggleSet={handleToggleSet}
           onTogglePoint={handleTogglePoint}
+          onToggleSurveyId={handleToggleSurveyId}
           onShowAllPoints={handleShowAllPoints}
           onHideAllPoints={handleHideAllPoints}
           onNotify={onNotify}
@@ -1962,80 +2357,285 @@ export function LevellingView({
               </ul>
             </div>
 
+            {/* Saved Background Layers Switcher */}
+            {savedBgMaps.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-sky-700" />
+                    Saved Background Layers ({savedBgMaps.length})
+                  </span>
+                  {activeBgMap && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateData((prev) =>
+                          withUpdatedBackgroundMaps(prev, savedBgMaps, null)
+                        )
+                      }
+                      className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 underline"
+                    >
+                      Hide BG on 3D
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {savedBgMaps.map((bm) => {
+                    const isEditing = !stagedMap && editingBgMap?.id === bm.id;
+                    const isActive3d = activeBgMap?.id === bm.id;
+                    const label = bm.name || bm.fileName;
+                    return (
+                      <div
+                        key={bm.id}
+                        className={`inline-flex items-center rounded-lg border text-xs transition-colors ${
+                          isEditing
+                            ? 'border-sky-500 bg-sky-50 text-sky-950'
+                            : 'border-slate-300 bg-white text-slate-700'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStagedMap(null);
+                            setPendingMapFile(null);
+                            setReplaceTargetMapId(null);
+                            setEditingMapId(bm.id ?? null);
+                          }}
+                          className="min-h-[32px] px-2.5 font-semibold flex items-center gap-1.5"
+                          title="Edit this background layer"
+                        >
+                          <span className="max-w-[140px] truncate">{label}</span>
+                          {bm.rotationDeg !== undefined &&
+                            Math.abs(bm.rotationDeg) > 0.05 && (
+                              <span className="rounded bg-indigo-100 px-1 py-0.5 text-[10px] font-mono text-indigo-800">
+                                {bm.rotationDeg.toFixed(1)}°
+                              </span>
+                            )}
+                        </button>
+
+                        {!isActive3d ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateData((prev) =>
+                                withUpdatedBackgroundMaps(prev, savedBgMaps, bm.id ?? null)
+                              )
+                            }
+                            className="min-h-[32px] border-l border-slate-200 px-2 text-[11px] font-semibold text-sky-700 hover:bg-sky-100"
+                            title="Show this layer on 3D Site & Ground"
+                          >
+                            Show
+                          </button>
+                        ) : (
+                          <span className="border-l border-slate-200 px-2 py-1 text-[10px] font-bold uppercase text-emerald-700">
+                            3D On
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const remaining = savedBgMaps.filter((m) => m.id !== bm.id);
+                            const nextActive =
+                              activeBgMap?.id === bm.id
+                                ? remaining[0]?.id ?? null
+                                : data.activeBackgroundMapId;
+                            updateData((prev) =>
+                              withUpdatedBackgroundMaps(prev, remaining, nextActive)
+                            );
+                            if (editingMapId === bm.id) {
+                              setEditingMapId(remaining[0]?.id ?? null);
+                            }
+                            onNotify(`Removed background layer "${label}"`);
+                          }}
+                          className="min-h-[32px] border-l border-slate-200 px-2 text-rose-600 hover:bg-rose-50"
+                          title="Delete layer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 disabled={mapLoading}
-                onClick={() => mapInputRef.current?.click()}
+                onClick={() => {
+                  setReplaceTargetMapId(null);
+                  mapInputRef.current?.click();
+                }}
                 className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-sky-600 px-4 text-xs sm:text-sm font-semibold text-white hover:bg-sky-700 disabled:bg-slate-300"
               >
-                <FileUp className="w-4 h-4" />
+                <Plus className="w-4 h-4" />
                 <span>
                   {mapLoading
                     ? 'Processing Drawing...'
-                    : data.backgroundMap
-                    ? 'Replace Map / Photo'
+                    : savedBgMaps.length > 0
+                    ? 'Add Another Map / Photo Layer'
                     : 'Upload Map / Photo'}
                 </span>
               </button>
 
-              {data.backgroundMap && (
+              {draftPreviewMap && (
                 <>
+                  <button
+                    type="button"
+                    disabled={mapLoading}
+                    onClick={() => {
+                      setReplaceTargetMapId(editingBgMap?.id ?? null);
+                      mapInputRef.current?.click();
+                    }}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <FileUp className="w-3.5 h-3.5" />
+                    <span>Replace File</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => worldFileInputRef.current?.click()}
                     className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   >
-                    <span>Load World File (.pgw/.jgw/.wld)</span>
+                    <span>World File (.pgw/.jgw/.wld)</span>
                   </button>
+
                   <button
                     type="button"
-                    onClick={() =>
-                      updateData((prev) => ({ ...prev, backgroundMap: undefined }))
-                    }
+                    onClick={() => {
+                      if (stagedMap) {
+                        setStagedMap(null);
+                        setPendingMapFile(null);
+                        setReplaceTargetMapId(null);
+                      } else if (editingBgMap) {
+                        const remaining = savedBgMaps.filter(
+                          (m) => m.id !== editingBgMap.id
+                        );
+                        const nextActive =
+                          activeBgMap?.id === editingBgMap.id
+                            ? remaining[0]?.id ?? null
+                            : data.activeBackgroundMapId;
+                        updateData((prev) =>
+                          withUpdatedBackgroundMaps(prev, remaining, nextActive)
+                        );
+                        setEditingMapId(remaining[0]?.id ?? null);
+                      }
+                    }}
                     className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>Remove</span>
+                    <span>{stagedMap ? 'Discard Draft' : 'Delete Layer'}</span>
                   </button>
                 </>
               )}
             </div>
 
-            {data.backgroundMap && (
-              <div className="space-y-3 pt-2 border-t border-slate-100">
-                <div className="flex items-center justify-between text-xs text-slate-600">
-                  <span className="font-semibold text-slate-900 truncate">
-                    {data.backgroundMap.fileName}
-                  </span>
-                  <span className="font-mono shrink-0">
-                    {data.backgroundMap.widthPx}×{data.backgroundMap.heightPx} px ·{' '}
-                    {data.backgroundMap.sizeKb} KB
-                  </span>
+            {draftPreviewMap && (
+              <div className="space-y-3 pt-3 border-t border-slate-100">
+                {/* 2-Point Photo / CAD Aligner Trigger Banner */}
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/75 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                      <Crosshair className="w-3.5 h-3.5 text-indigo-700" />
+                      <span>Align Photo / Google Maps to CAD or Survey Points</span>
+                    </div>
+                    <p className="text-[11px] text-indigo-900">
+                      Click 2 matching corners (A &amp; B) on your CAD plan or survey grid and on this photo — automatically shifts, scales (0% stretch), and rotates to match True North.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAlignerOpen(true)}
+                    className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 text-xs font-bold text-white hover:bg-indigo-700 shadow-xs"
+                  >
+                    <Crosshair className="w-4 h-4" />
+                    <span>Align by 2 Points</span>
+                  </button>
                 </div>
 
+                {/* Status & Thumbnail Preview */}
+                <div
+                  className={`rounded-xl border p-3 flex flex-col sm:flex-row gap-3 items-start sm:items-center ${
+                    hasUnappliedMapChanges
+                      ? 'border-amber-300 bg-amber-50/70'
+                      : 'border-emerald-200 bg-emerald-50/60'
+                  }`}
+                >
+                  <img
+                    src={draftPreviewMap.dataUrl}
+                    alt="Background map preview"
+                    className="w-28 h-20 object-contain rounded-lg border border-slate-300 bg-white shrink-0"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                          hasUnappliedMapChanges
+                            ? 'bg-amber-200/80 text-amber-950'
+                            : activeBgMap?.id === draftPreviewMap.id
+                            ? 'bg-emerald-200/80 text-emerald-950'
+                            : 'bg-slate-200 text-slate-800'
+                        }`}
+                      >
+                        {hasUnappliedMapChanges
+                          ? 'Review Settings & Accept Below'
+                          : activeBgMap?.id === draftPreviewMap.id
+                          ? 'Active on 3D Sketch'
+                          : 'Saved Layer (Hidden on 3D)'}
+                      </span>
+                      {draftPreviewMap.rotationDeg !== undefined &&
+                        Math.abs(draftPreviewMap.rotationDeg) > 0.05 && (
+                          <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-900">
+                            2-Pt Rotated {draftPreviewMap.rotationDeg.toFixed(2)}°
+                          </span>
+                        )}
+                      {draftPreviewMap.georeferenced && (
+                        <span className="text-[11px] font-semibold text-sky-800">
+                          Georeferenced
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs font-semibold text-slate-900 truncate">
+                      {draftPreviewMap.fileName}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-600">
+                      {draftPreviewMap.widthPx}×{draftPreviewMap.heightPx} px ·{' '}
+                      {draftPreviewMap.sizeKb} KB
+                    </div>
+                  </div>
+                </div>
+
+                {/* Layer Name */}
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Layer Name (shown in 3D layer switcher)
+                  </label>
+                  <input
+                    type="text"
+                    value={mapNameStr}
+                    onChange={(e) => setMapNameStr(e.target.value)}
+                    placeholder="e.g. CAD Site Plan or Google Maps Aerial"
+                    className="w-full min-h-[38px] rounded-lg border border-slate-300 px-2.5 text-xs font-semibold focus:border-sky-600 focus:outline-none"
+                  />
+                </div>
+
+                {/* Coordinate Bounds Inputs (allow free editing without snapping to 0) */}
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                       West Edge Min Easting (m)
                     </label>
                     <input
-                      type="number"
-                      step="any"
-                      value={data.backgroundMap.minEasting}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (!Number.isFinite(v)) return;
-                        updateData((prev) =>
-                          prev.backgroundMap
-                            ? {
-                                ...prev,
-                                backgroundMap: { ...prev.backgroundMap, minEasting: v },
-                              }
-                            : prev
-                        );
-                      }}
-                      className="w-full min-h-[36px] rounded-lg border border-slate-300 px-2.5 text-xs font-mono"
+                      type="text"
+                      inputMode="decimal"
+                      value={minEStr}
+                      onChange={(e) => setMinEStr(e.target.value)}
+                      placeholder="e.g. 532380"
+                      className="w-full min-h-[38px] rounded-lg border border-slate-300 px-2.5 text-xs font-mono focus:border-sky-600 focus:outline-none"
                     />
                   </div>
                   <div>
@@ -2043,22 +2643,12 @@ export function LevellingView({
                       East Edge Max Easting (m)
                     </label>
                     <input
-                      type="number"
-                      step="any"
-                      value={data.backgroundMap.maxEasting}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (!Number.isFinite(v)) return;
-                        updateData((prev) =>
-                          prev.backgroundMap
-                            ? {
-                                ...prev,
-                                backgroundMap: { ...prev.backgroundMap, maxEasting: v },
-                              }
-                            : prev
-                        );
-                      }}
-                      className="w-full min-h-[36px] rounded-lg border border-slate-300 px-2.5 text-xs font-mono"
+                      type="text"
+                      inputMode="decimal"
+                      value={maxEStr}
+                      onChange={(e) => setMaxEStr(e.target.value)}
+                      placeholder="e.g. 532450"
+                      className="w-full min-h-[38px] rounded-lg border border-slate-300 px-2.5 text-xs font-mono focus:border-sky-600 focus:outline-none"
                     />
                   </div>
                   <div>
@@ -2066,22 +2656,12 @@ export function LevellingView({
                       South Edge Min Northing (m)
                     </label>
                     <input
-                      type="number"
-                      step="any"
-                      value={data.backgroundMap.minNorthing}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (!Number.isFinite(v)) return;
-                        updateData((prev) =>
-                          prev.backgroundMap
-                            ? {
-                                ...prev,
-                                backgroundMap: { ...prev.backgroundMap, minNorthing: v },
-                              }
-                            : prev
-                        );
-                      }}
-                      className="w-full min-h-[36px] rounded-lg border border-slate-300 px-2.5 text-xs font-mono"
+                      type="text"
+                      inputMode="decimal"
+                      value={minNStr}
+                      onChange={(e) => setMinNStr(e.target.value)}
+                      placeholder="e.g. 181890"
+                      className="w-full min-h-[38px] rounded-lg border border-slate-300 px-2.5 text-xs font-mono focus:border-sky-600 focus:outline-none"
                     />
                   </div>
                   <div>
@@ -2089,70 +2669,112 @@ export function LevellingView({
                       North Edge Max Northing (m)
                     </label>
                     <input
-                      type="number"
-                      step="any"
-                      value={data.backgroundMap.maxNorthing}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (!Number.isFinite(v)) return;
-                        updateData((prev) =>
-                          prev.backgroundMap
-                            ? {
-                                ...prev,
-                                backgroundMap: { ...prev.backgroundMap, maxNorthing: v },
-                              }
-                            : prev
-                        );
-                      }}
-                      className="w-full min-h-[36px] rounded-lg border border-slate-300 px-2.5 text-xs font-mono"
+                      type="text"
+                      inputMode="decimal"
+                      value={maxNStr}
+                      onChange={(e) => setMaxNStr(e.target.value)}
+                      placeholder="e.g. 181950"
+                      className="w-full min-h-[38px] rounded-lg border border-slate-300 px-2.5 text-xs font-mono focus:border-sky-600 focus:outline-none"
                     />
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 flex-1 min-w-[180px]">
-                    <span className="text-xs font-semibold text-slate-700">
-                      Opacity {Math.round(data.backgroundMap.opacity * 100)}%
-                    </span>
-                    <input
-                      type="range"
-                      min={15}
-                      max={100}
-                      value={Math.round(data.backgroundMap.opacity * 100)}
-                      onChange={(e) => {
-                        const val = Number(e.target.value) / 100;
-                        updateData((prev) =>
-                          prev.backgroundMap
-                            ? {
-                                ...prev,
-                                backgroundMap: { ...prev.backgroundMap, opacity: val },
-                              }
-                            : prev
-                        );
-                      }}
-                      className="flex-1 accent-sky-600"
-                    />
+                {/* Visibility & Contrast Controls */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+                      <span className="text-xs font-semibold text-slate-700 whitespace-nowrap">
+                        Map Opacity {mapOpacityPct}%
+                      </span>
+                      <input
+                        type="range"
+                        min={15}
+                        max={100}
+                        value={mapOpacityPct}
+                        onChange={(e) => setMapOpacityPct(Number(e.target.value))}
+                        className="flex-1 accent-sky-600"
+                      />
+                    </div>
+
+                    {data.points.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMinEStr(String(pointBounds.minEasting));
+                          setMaxEStr(String(pointBounds.maxEasting));
+                          setMinNStr(String(pointBounds.minNorthing));
+                          setMaxNStr(String(pointBounds.maxNorthing));
+                        }}
+                        className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        Fit to Points Extent
+                      </button>
+                    )}
                   </div>
 
-                  {data.points.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-200/80">
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={mapContrastBoost}
+                        onChange={(e) => setMapContrastBoost(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 text-sky-600"
+                      />
+                      <span>Boost CAD Line Contrast (darken thin lines)</span>
+                    </label>
+
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="font-medium text-slate-600 whitespace-nowrap">
+                        3D Ground Opacity {Math.round((data.surfaceOpacity ?? 0.56) * 100)}%
+                      </span>
+                      <input
+                        type="range"
+                        min={20}
+                        max={95}
+                        value={Math.round((data.surfaceOpacity ?? 0.56) * 100)}
+                        onChange={(e) =>
+                          updateData((prev) => ({
+                            ...prev,
+                            surfaceOpacity: Number(e.target.value) / 100,
+                          }))
+                        }
+                        className="w-24 accent-sky-600"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Explicit Accept / Apply Action Bar */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleAcceptBackgroundMap(true)}
+                    className="inline-flex min-h-[44px] flex-1 sm:flex-none items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 text-xs sm:text-sm font-bold text-white hover:bg-emerald-700 shadow-xs"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>Accept &amp; Show on 3D Sketch</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleAcceptBackgroundMap(false)}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 text-xs sm:text-sm font-semibold text-slate-800 hover:bg-slate-50"
+                  >
+                    <Eye className="w-4 h-4 text-sky-700" />
+                    <span>Accept (Stay Here)</span>
+                  </button>
+
+                  {stagedMap && editingBgMap && (
                     <button
                       type="button"
-                      onClick={() =>
-                        updateData((prev) =>
-                          prev.backgroundMap
-                            ? {
-                                ...prev,
-                                backgroundMap: {
-                                  ...prev.backgroundMap,
-                                  ...pointBounds,
-                                },
-                              }
-                            : prev
-                        )
-                      }
-                      className="min-h-[34px] rounded-lg border border-slate-300 bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                      onClick={() => {
+                        setStagedMap(null);
+                        setPendingMapFile(null);
+                        setReplaceTargetMapId(null);
+                      }}
+                      className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50"
                     >
-                      Fit to Points Extent
+                      Cancel Draft
                     </button>
                   )}
                 </div>
@@ -2437,6 +3059,58 @@ export function LevellingView({
             </div>
           </div>
         </div>
+      )}
+
+      {/* 2-Point CAD / Survey Grid -> Photo Aligner Modal */}
+      {alignerOpen && draftPreviewMap && (
+        <BackgroundMapAlignerModal
+          isOpen={alignerOpen}
+          targetMap={{
+            ...draftPreviewMap,
+            name:
+              mapNameStr.trim() ||
+              draftPreviewMap.name ||
+              draftPreviewMap.fileName.replace(/\.[^/.]+$/, ''),
+          }}
+          referenceMaps={savedBgMaps}
+          points={data.points}
+          referenceLines={referenceLines}
+          onClose={() => setAlignerOpen(false)}
+          onApply={(patch, updatedName) => {
+            const base = stagedMap ?? editingBgMap;
+            if (!base) return;
+            const layerId = base.id || `bg-${Date.now()}`;
+            const layerName =
+              updatedName?.trim() ||
+              mapNameStr.trim() ||
+              base.name ||
+              base.fileName.replace(/\.[^/.]+$/, '') ||
+              'Aligned Photo';
+            const aligned: LevellingBackgroundMap = {
+              ...base,
+              ...patch,
+              id: layerId,
+              name: layerName,
+              opacity: Math.max(0.15, Math.min(1, mapOpacityPct / 100)),
+              contrastBoost: mapContrastBoost,
+            };
+            const nextList = savedBgMaps.some((m) => m.id === layerId)
+              ? savedBgMaps.map((m) => (m.id === layerId ? aligned : m))
+              : [...savedBgMaps, aligned];
+            updateData((prev) => withUpdatedBackgroundMaps(prev, nextList, layerId));
+            setEditingMapId(layerId);
+            setStagedMap(null);
+            setPendingMapFile(null);
+            setReplaceTargetMapId(null);
+            setAlignerOpen(false);
+            setActiveTab('view3d');
+            onNotify(
+              `Aligned "${layerName}" by 2 points (${(aligned.rotationDeg ?? 0).toFixed(
+                1
+              )}°) & displayed on 3D Sketch`
+            );
+          }}
+        />
       )}
     </div>
   );

@@ -1578,7 +1578,7 @@ export function MagExInstallationView({
               <span className="font-mono font-semibold">
                 {formatDateTimeShort(baselineCheck.earliestReading.timestamp)}
               </span>
-              ) and is treated as <strong>Baseline (#1)</strong> in Manual Readings and Depth Profile.
+              ) and is treated as <strong>Baseline (#1)</strong> in MagEx Readings and Depth Profile.
             </div>
           )}
 

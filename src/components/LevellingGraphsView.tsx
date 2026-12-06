@@ -25,8 +25,10 @@ interface LevellingGraphsViewProps {
   levelling: LevellingProjectData;
   hiddenSetNames: Set<string>;
   hiddenPointIds: Set<string>;
+  hiddenSurveyIds?: Set<string>;
   onToggleSet: (setName: string) => void;
   onTogglePoint: (pointId: string) => void;
+  onToggleSurveyId?: (surveyId: string) => void;
   onShowAllPoints: () => void;
   onHideAllPoints: () => void;
   onNotify?: (message: string) => void;
@@ -230,8 +232,10 @@ export function LevellingGraphsView({
   levelling,
   hiddenSetNames,
   hiddenPointIds,
+  hiddenSurveyIds: controlledHiddenSurveyIds,
   onToggleSet,
   onTogglePoint,
+  onToggleSurveyId,
   onShowAllPoints,
   onHideAllPoints,
   onNotify,
@@ -241,7 +245,8 @@ export function LevellingGraphsView({
   const [showTriggerLines, setShowTriggerLines] = useState<boolean>(true);
   const [zoom, setZoom] = useState<number>(1);
   const [hoveredSurveyId, setHoveredSurveyId] = useState<string | null>(null);
-  const [hiddenSurveyIds, setHiddenSurveyIds] = useState<Set<string>>(() => new Set());
+  const [localHiddenSurveyIds, setLocalHiddenSurveyIds] = useState<Set<string>>(() => new Set());
+  const hiddenSurveyIds = controlledHiddenSurveyIds ?? localHiddenSurveyIds;
   const [isExporting, setIsExporting] = useState(false);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -685,14 +690,18 @@ export function LevellingGraphsView({
                   <button
                     key={ep.id}
                     type="button"
-                    onClick={() =>
-                      setHiddenSurveyIds((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(ep.id)) next.delete(ep.id);
-                        else next.add(ep.id);
-                        return next;
-                      })
-                    }
+                    onClick={() => {
+                      if (onToggleSurveyId) {
+                        onToggleSurveyId(ep.id);
+                      } else {
+                        setLocalHiddenSurveyIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(ep.id)) next.delete(ep.id);
+                          else next.add(ep.id);
+                          return next;
+                        });
+                      }
+                    }}
                     className={`min-h-[28px] rounded-md border px-2 text-[11px] font-mono transition-colors ${
                       !isOff
                         ? 'border-slate-300 bg-slate-50 text-slate-800'

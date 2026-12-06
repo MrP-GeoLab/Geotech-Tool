@@ -70,8 +70,17 @@ import { SavedReportsView } from './components/SavedReportsView';
 import { ChangelogView } from './components/ChangelogView';
 import { ExportFilenameModal } from './components/ExportFilenameModal';
 import { DesktopUpdateModal } from './components/DesktopUpdateModal';
+import { AndroidUpdateModal } from './components/AndroidUpdateModal';
+import { WorkspaceTabsSettingsModal } from './components/WorkspaceTabsSettingsModal';
 import { OfflineBanner, PWAInstallBanner } from './components/PWAInstallPanel';
 import { setActiveExportContext } from './utils/fileExport';
+import { createDefaultLevellingData } from './utils/levellingUtils';
+import {
+  WORKSPACE_TABS,
+  getFirstVisibleSection,
+  loadHiddenSections,
+  saveHiddenSections,
+} from './constants/workspaceTabs';
 import {
   DesktopUpdateStatus,
   getDesktopUpdateStatus,
@@ -79,6 +88,13 @@ import {
   subscribeDesktopUpdates,
   subscribeOpenDesktopUpdatesModal,
 } from './utils/desktopBridge';
+import {
+  AndroidGithubRepoConfig,
+  AndroidUpdateStatus,
+  checkForAndroidUpdates,
+  createInitialAndroidUpdateStatus,
+  isAndroidApp,
+} from './utils/androidUpdater';
 
 const VIEW_ORDER: AppView[] = ['readings', 'profile', 'graphs', 'import'];
 
@@ -113,7 +129,13 @@ function isTouchInsideHorizontalScroller(target: EventTarget | null): boolean {
 
 export default function App() {
   const [database, setDatabase] = useState<AppDatabase>(() => loadDatabase());
-  const [activeSection, setActiveSection] = useState<AppSection>('readings');
+  const [hiddenSections, setHiddenSections] = useState<Set<AppSection>>(() =>
+    loadHiddenSections()
+  );
+  const [tabSettingsOpen, setTabSettingsOpen] = useState(false);
+  const [activeSection, setActiveSection] = useState<AppSection>(() =>
+    getFirstVisibleSection(loadHiddenSections(), 'readings')
+  );
   const [activeInstallationView, setActiveInstallationView] =
     useState<InstallationSubView>('schematic');
   const [activeVwpView, setActiveVwpView] =
@@ -152,6 +174,9 @@ export default function App() {
   const [desktopUpdateModalOpen, setDesktopUpdateModalOpen] = useState(false);
   const [desktopUpdateStatus, setDesktopUpdateStatus] =
     useState<DesktopUpdateStatus | null>(null);
+  const [androidUpdateModalOpen, setAndroidUpdateModalOpen] = useState(false);
+  const [androidUpdateStatus, setAndroidUpdateStatus] =
+    useState<AndroidUpdateStatus>(() => createInitialAndroidUpdateStatus());
 
   const swipeStartRef = useRef<{
     x: number;
@@ -184,6 +209,23 @@ export default function App() {
       active = false;
       unsubStatus();
       unsubOpen();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isAndroidApp()) return;
+    let active = true;
+    void checkForAndroidUpdates().then((next) => {
+      if (!active) return;
+      setAndroidUpdateStatus(next);
+      if (next.state === 'available') {
+        setToast(
+          `Android update v${next.availableVersion || 'new'} available — tap Updates to download APK`
+        );
+      }
+    });
+    return () => {
+      active = false;
     };
   }, []);
 
@@ -268,6 +310,48 @@ export default function App() {
     : [];
 
   const showToast = (msg: string) => setToast(msg);
+
+  const handleToggleSectionVisibility = (section: AppSection) => {
+    const nextHidden = new Set(hiddenSections);
+    if (nextHidden.has(section)) {
+      nextHidden.delete(section);
+    } else {
+      if (WORKSPACE_TABS.length - nextHidden.size <= 1) {
+        showToast('At least one Workspace tab must stay visible.');
+        return;
+      }
+      nextHidden.add(section);
+    }
+    setHiddenSections(nextHidden);
+    saveHiddenSections(nextHidden);
+    if (nextHidden.has(activeSection)) {
+      const fallback = getFirstVisibleSection(nextHidden, 'readings');
+      setActiveSection(fallback);
+      if (fallback !== 'readings') {
+        setIsEntryOpen(false);
+        setEditingReading(null);
+      }
+    }
+  };
+
+  const handleShowAllSections = () => {
+    const empty = new Set<AppSection>();
+    setHiddenSections(empty);
+    saveHiddenSections(empty);
+    showToast('All Workspace Mode tabs restored');
+  };
+
+  const handleCheckAndroidUpdates = async (
+    repoOverride?: AndroidGithubRepoConfig
+  ) => {
+    setAndroidUpdateStatus((prev) => ({
+      ...prev,
+      state: 'checking',
+      message: 'Checking GitHub Releases for latest Android APK...',
+    }));
+    const result = await checkForAndroidUpdates(repoOverride);
+    setAndroidUpdateStatus(result);
+  };
 
   const handleSelectSection = (section: AppSection) => {
     setActiveSection(section);
@@ -880,6 +964,141 @@ export default function App() {
     }));
   };
 
+  // Move Levelling dataset between projects
+  const handleMoveLevellingData = (
+    fromProjectId: string,
+    toProjectId: string,
+    mode: 'replace' | 'merge'
+  ) => {
+    if (fromProjectId === toProjectId) return;
+    const targetProj = database.projects.find((p) => p.id === toProjectId);
+    if (!targetProj) return;
+
+    setDatabase((prev) => {
+      const srcProj = prev.projects.find((p) => p.id === fromProjectId);
+      const dstProj = prev.projects.find((p) => p.id === toProjectId);
+      if (!srcProj || !dstProj) return prev;
+
+      const srcData = srcProj.levellingData ?? createDefaultLevellingData();
+      const dstData = dstProj.levellingData ?? createDefaultLevellingData();
+
+      let nextTargetData: LevellingProjectData;
+      if (mode === 'replace') {
+        nextTargetData = {
+          ...srcData,
+        };
+      } else {
+        const existingPtKeys = new Set(
+          dstData.points.map((pt) => pt.pointId.trim().toLowerCase())
+        );
+        const pointIdRemap = new Map<string, string>();
+        const mergedPoints = [...dstData.points];
+
+        for (const pt of srcData.points) {
+          const normKey = pt.pointId.trim().toLowerCase();
+          if (existingPtKeys.has(normKey)) {
+            const match = dstData.points.find(
+              (d) => d.pointId.trim().toLowerCase() === normKey
+            );
+            if (match) {
+              pointIdRemap.set(pt.id, match.id);
+              continue;
+            }
+          }
+          pointIdRemap.set(pt.id, pt.id);
+          mergedPoints.push(pt);
+        }
+
+        const existingSurveyIds = new Set(dstData.surveys.map((s) => s.id));
+        const mergedSurveys = [
+          ...dstData.surveys,
+          ...srcData.surveys.map((s) => {
+            const remappedLevels: Record<string, number | null> = {};
+            for (const [oldPid, lvl] of Object.entries(s.levelsByPointId)) {
+              const targetPid = pointIdRemap.get(oldPid) ?? oldPid;
+              remappedLevels[targetPid] = lvl;
+            }
+            return {
+              ...s,
+              id: existingSurveyIds.has(s.id) ? crypto.randomUUID() : s.id,
+              levelsByPointId: remappedLevels,
+            };
+          }),
+        ];
+
+        const mergedLines = [
+          ...(dstData.referenceLines ?? []),
+          ...(srcData.referenceLines ?? []),
+        ];
+
+        const srcMaps =
+          srcData.backgroundMaps && srcData.backgroundMaps.length > 0
+            ? srcData.backgroundMaps
+            : srcData.backgroundMap
+            ? [srcData.backgroundMap]
+            : [];
+        const dstMaps =
+          dstData.backgroundMaps && dstData.backgroundMaps.length > 0
+            ? dstData.backgroundMaps
+            : dstData.backgroundMap
+            ? [dstData.backgroundMap]
+            : [];
+        const existingMapIds = new Set(dstMaps.map((m) => m.id).filter(Boolean));
+        const mergedMaps = [
+          ...dstMaps,
+          ...srcMaps.map((m) =>
+            m.id && existingMapIds.has(m.id)
+              ? { ...m, id: `bg-${crypto.randomUUID()}` }
+              : m
+          ),
+        ];
+
+        nextTargetData = {
+          ...dstData,
+          points: mergedPoints,
+          surveys: mergedSurveys,
+          referenceLines: mergedLines,
+          baselineSurveyId: dstData.baselineSurveyId ?? srcData.baselineSurveyId,
+          backgroundMaps: mergedMaps,
+          activeBackgroundMapId:
+            dstData.activeBackgroundMapId !== undefined
+              ? dstData.activeBackgroundMapId
+              : srcData.activeBackgroundMapId ?? mergedMaps[0]?.id ?? null,
+          backgroundMap: dstData.backgroundMap ?? srcData.backgroundMap,
+        };
+      }
+
+      const updatedProjects = prev.projects.map((p) => {
+        if (p.id === fromProjectId) {
+          return {
+            ...p,
+            levellingData: createDefaultLevellingData(),
+          };
+        }
+        if (p.id === toProjectId) {
+          return {
+            ...p,
+            levellingData: nextTargetData,
+          };
+        }
+        return p;
+      });
+
+      return {
+        ...prev,
+        projects: updatedProjects,
+        activeProjectId: toProjectId,
+        activeBoreholeId: dstProj.boreholes[0]?.id ?? null,
+      };
+    });
+
+    showToast(
+      mode === 'merge'
+        ? `Merged levelling data into "${targetProj.name}"`
+        : `Moved levelling data to "${targetProj.name}"`
+    );
+  };
+
   // Move Shift Report between projects
   const handleMoveShiftReport = (
     report: ShiftReport,
@@ -1315,12 +1534,16 @@ export default function App() {
         activeView={activeView}
         isSidebarOpen={isSidebarOpen}
         onToggleSidebar={() => setIsSidebarOpen((v) => !v)}
+        hiddenSections={hiddenSections}
+        onOpenTabSettings={() => setTabSettingsOpen(true)}
         onSelectSection={handleSelectSection}
         onSelectView={handleSelectView}
         onStartNewReading={() => openNewReading('manual')}
         hasActiveBorehole={Boolean(readingsBorehole)}
         desktopUpdateStatus={desktopUpdateStatus}
         onOpenDesktopUpdates={() => setDesktopUpdateModalOpen(true)}
+        androidUpdateStatus={androidUpdateStatus}
+        onOpenAndroidUpdates={() => setAndroidUpdateModalOpen(true)}
       />
 
       <div className="mx-auto w-full max-w-[1440px] flex-1 flex flex-col lg:flex-row">
@@ -1351,6 +1574,8 @@ export default function App() {
           onRenameBorehole={handleRenameBorehole}
           onDeleteBorehole={handleDeleteBorehole}
           onLoadStarterVwpRecords={handleLoadStarterVwpRecords}
+          hiddenSections={hiddenSections}
+          onOpenTabSettings={() => setTabSettingsOpen(true)}
         />
 
         <main
@@ -1428,7 +1653,12 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() =>
-                    handleSelectSection(!readingsBorehole && vwpBorehole ? 'vwp' : 'readings')
+                    handleSelectSection(
+                      getFirstVisibleSection(
+                        hiddenSections,
+                        !readingsBorehole && vwpBorehole ? 'vwp' : 'readings'
+                      )
+                    )
                   }
                   className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-semibold text-sky-700 hover:bg-slate-50"
                 >
@@ -1609,6 +1839,7 @@ export default function App() {
                   onCreateProject={handleCreateProject}
                   onDeleteProject={handleDeleteProject}
                   onSaveLevellingData={handleSaveLevellingData}
+                  onMoveLevellingData={handleMoveLevellingData}
                   onNotify={showToast}
                 />
               )}
@@ -1936,7 +2167,7 @@ export default function App() {
                       </h1>
                       <p className="mt-2 text-sm sm:text-base text-slate-600 max-w-lg mx-auto">
                         {activeProject && activeProject.boreholes.some(isVwpBorehole)
-                          ? 'Manual readings are only available for MagEx extensometer boreholes. VWP boreholes do not use manual readings and are managed under VWP Installation.'
+                          ? 'MagEx Readings is only available for MagEx extensometer boreholes. VWP boreholes do not use MagEx readings and are managed under VWP Installation.'
                           : 'Open Menu & Projects to create a MagEx project and borehole, or import an existing Excel extensometer sheet directly.'}
                       </p>
                       <div className="mt-5 flex flex-wrap justify-center gap-3">
@@ -2142,6 +2373,13 @@ export default function App() {
         </main>
       </div>
       <ExportFilenameModal />
+      <WorkspaceTabsSettingsModal
+        isOpen={tabSettingsOpen}
+        hiddenSections={hiddenSections}
+        onToggleSection={handleToggleSectionVisibility}
+        onShowAllSections={handleShowAllSections}
+        onClose={() => setTabSettingsOpen(false)}
+      />
       {desktopUpdateStatus && (
         <DesktopUpdateModal
           isOpen={desktopUpdateModalOpen}
@@ -2149,6 +2387,13 @@ export default function App() {
           onClose={() => setDesktopUpdateModalOpen(false)}
         />
       )}
+      <AndroidUpdateModal
+        isOpen={androidUpdateModalOpen}
+        status={androidUpdateStatus}
+        onStatusChange={setAndroidUpdateStatus}
+        onCheckUpdates={handleCheckAndroidUpdates}
+        onClose={() => setAndroidUpdateModalOpen(false)}
+      />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 appId: com.magex.readings.desktop
 productName: Geotechnical Installation Tool
-copyright: Copyright (c) Geotechnical Installation Tool
+copyright: Copyright © Geotechnical Installation Tool
 directories:
   output: ../release-windows
 files:
@@ -27,5 +27,5 @@ nsis:
   uninstallerIcon: build/icon.ico
 publish:
   provider: github
-  owner: MrP-GeoLab
-  repo: Geotech-Tool
+  owner: YOUR_GITHUB_USERNAME
+  repo: geopulse-extensometer

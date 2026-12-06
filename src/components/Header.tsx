@@ -1,25 +1,38 @@
-import { Menu, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw } from 'lucide-react';
+import {
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  RefreshCw,
+  Settings2,
+} from 'lucide-react';
 import { AppSection, AppView } from '../types/extensometer';
 import { APP_VERSION } from '../constants/version';
+import { getFirstVisibleSection } from '../constants/workspaceTabs';
 import { DesktopUpdateStatus, isDesktopApp } from '../utils/desktopBridge';
+import { AndroidUpdateStatus, isAndroidApp } from '../utils/androidUpdater';
 
 interface HeaderProps {
   activeSection: AppSection;
   activeView: AppView;
   isSidebarOpen: boolean;
   onToggleSidebar: () => void;
+  hiddenSections: Set<AppSection>;
+  onOpenTabSettings: () => void;
   onSelectSection: (section: AppSection) => void;
   onSelectView: (view: AppView) => void;
   onStartNewReading: () => void;
   hasActiveBorehole: boolean;
   desktopUpdateStatus?: DesktopUpdateStatus | null;
   onOpenDesktopUpdates?: () => void;
+  androidUpdateStatus?: AndroidUpdateStatus | null;
+  onOpenAndroidUpdates?: () => void;
 }
 
 const SECTION_LABELS: Record<AppSection, string> = {
   installation: 'MagEx Installation',
   vwp: 'VWP Installation',
-  readings: 'Manual Readings',
+  readings: 'MagEx Readings',
   ipx: 'IPX Installation',
   crack_meters: 'Crack Meters',
   manual_monitoring: 'Manual Monitoring',
@@ -41,12 +54,16 @@ export function Header({
   activeView,
   isSidebarOpen,
   onToggleSidebar,
+  hiddenSections,
+  onOpenTabSettings,
   onSelectSection,
   onSelectView,
   onStartNewReading,
   hasActiveBorehole,
   desktopUpdateStatus,
   onOpenDesktopUpdates,
+  androidUpdateStatus,
+  onOpenAndroidUpdates,
 }: HeaderProps) {
   const currentTabText =
     activeSection === 'readings'
@@ -54,14 +71,20 @@ export function Header({
       : SECTION_LABELS[activeSection];
 
   const desktopMode = isDesktopApp();
-  const hasReadyUpdate =
+  const androidMode = !desktopMode && isAndroidApp();
+
+  const hasReadyDesktopUpdate =
     desktopUpdateStatus?.state === 'available' ||
     desktopUpdateStatus?.state === 'downloaded';
+
+  const hasReadyAndroidUpdate =
+    androidUpdateStatus?.state === 'available' ||
+    androidUpdateStatus?.state === 'downloaded';
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
       <div className="mx-auto flex min-h-[60px] max-w-[1440px] items-center justify-between gap-2 sm:gap-5 px-3 py-2 sm:px-6">
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 md:flex-initial">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1 md:flex-initial">
           <button
             type="button"
             onClick={onToggleSidebar}
@@ -80,9 +103,32 @@ export function Header({
 
           <button
             type="button"
+            onClick={onOpenTabSettings}
+            title="Show or hide tree tabs"
+            aria-label="Workspace tab settings"
+            className={`relative inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border px-2.5 text-sm font-semibold transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600 ${
+              hiddenSections.size > 0
+                ? 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
+                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <Settings2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            {hiddenSections.size > 0 && (
+              <span
+                className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-sky-600"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
-              onSelectSection('readings');
-              onSelectView('readings');
+              const target = getFirstVisibleSection(hiddenSections, 'readings');
+              onSelectSection(target);
+              if (target === 'readings') {
+                onSelectView('readings');
+              }
             }}
             className="inline-flex items-center gap-2 sm:gap-2.5 text-left min-w-0 flex-1 md:flex-initial focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600 rounded-lg py-1 pr-1"
           >
@@ -141,7 +187,42 @@ export function Header({
                   ? `${desktopUpdateStatus.percent ?? 0}%`
                   : 'Updates'}
               </span>
-              {hasReadyUpdate && (
+              {hasReadyDesktopUpdate && (
+                <span className="h-2 w-2 rounded-full bg-sky-600" aria-hidden="true" />
+              )}
+            </button>
+          )}
+
+          {androidMode && onOpenAndroidUpdates && (
+            <button
+              type="button"
+              onClick={onOpenAndroidUpdates}
+              title="Check for Android app updates on GitHub"
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                androidUpdateStatus?.state === 'downloaded'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                  : androidUpdateStatus?.state === 'available'
+                  ? 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <RefreshCw
+                className={`w-4 h-4 shrink-0 ${
+                  androidUpdateStatus?.state === 'checking' ||
+                  androidUpdateStatus?.state === 'downloading'
+                    ? 'animate-spin'
+                    : ''
+                }`}
+                aria-hidden="true"
+              />
+              <span>
+                {androidUpdateStatus?.state === 'available'
+                  ? `Update v${androidUpdateStatus.availableVersion || ''}`
+                  : androidUpdateStatus?.state === 'downloaded'
+                  ? 'APK Ready'
+                  : 'Updates'}
+              </span>
+              {hasReadyAndroidUpdate && (
                 <span className="h-2 w-2 rounded-full bg-sky-600" aria-hidden="true" />
               )}
             </button>

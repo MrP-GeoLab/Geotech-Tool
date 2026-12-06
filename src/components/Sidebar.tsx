@@ -18,6 +18,7 @@ import {
   HardDriveDownload,
   Crosshair,
   Compass,
+  Settings2,
 } from 'lucide-react';
 import {
   listArchivedReports,
@@ -74,6 +75,8 @@ interface SidebarProps {
   onRenameBorehole: (boreholeId: string, name: string, location?: string) => void;
   onDeleteBorehole: (boreholeId: string) => void;
   onLoadStarterVwpRecords: () => void;
+  hiddenSections: Set<AppSection>;
+  onOpenTabSettings: () => void;
 }
 
 export function Sidebar({
@@ -103,6 +106,8 @@ export function Sidebar({
   onRenameBorehole,
   onDeleteBorehole,
   onLoadStarterVwpRecords,
+  hiddenSections,
+  onOpenTabSettings,
 }: SidebarProps) {
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
   const visibleBoreholes = activeProject
@@ -603,11 +608,11 @@ export function Sidebar({
                           <div className="space-y-2">
                             <p className="text-xs sm:text-sm text-slate-500">
                               {activeSection === 'installation'
-                                ? 'No MagEx installation boreholes yet. Add one above (Excel-imported boreholes stay separate in Manual Readings).'
+                                ? 'No MagEx installation boreholes yet. Add one above (Excel-imported boreholes stay separate in MagEx Readings).'
                                 : activeSection === 'vwp'
                                 ? 'No VWP installation boreholes in this project yet.'
                                 : activeSection === 'readings'
-                                ? 'No MagEx boreholes in this project yet. Manual readings are only available for MagEx boreholes.'
+                                ? 'No MagEx boreholes in this project yet. MagEx Readings is only available for MagEx boreholes.'
                                 : 'No boreholes yet.'}
                             </p>
                             {activeSection === 'vwp' && (
@@ -788,10 +793,22 @@ export function Sidebar({
             aria-label="App Modules"
             className="pt-4 border-t border-slate-200 space-y-2"
           >
-            <div className="text-xs font-bold uppercase tracking-wider text-slate-500 px-1 pb-1">
-              Workspace Mode
+            <div className="flex items-center justify-between gap-2 px-1 pb-1">
+              <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Workspace Mode
+              </div>
+              <button
+                type="button"
+                onClick={onOpenTabSettings}
+                title="Show or hide tree tabs"
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 hover:bg-sky-50"
+              >
+                <Settings2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Tabs</span>
+              </button>
             </div>
 
+            {!hiddenSections.has('vwp') && (
             <div className="space-y-1.5">
               <button
                 type="button"
@@ -842,7 +859,9 @@ export function Sidebar({
                 </div>
               )}
             </div>
+            )}
 
+            {!hiddenSections.has('installation') && (
             <div className="space-y-1.5">
               <button
                 type="button"
@@ -893,7 +912,9 @@ export function Sidebar({
                 </div>
               )}
             </div>
+            )}
 
+            {!hiddenSections.has('readings') && (
             <div className="space-y-1.5">
               <button
                 type="button"
@@ -914,7 +935,7 @@ export function Sidebar({
                   aria-hidden="true"
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate">Manual Readings</div>
+                  <div className="truncate">MagEx Readings</div>
                   <div className="text-[11px] font-normal text-slate-500 truncate">
                     MagEx boreholes only
                   </div>
@@ -950,7 +971,9 @@ export function Sidebar({
                 </div>
               )}
             </div>
+            )}
 
+            {!hiddenSections.has('ipx') && (
             <button
               type="button"
               onClick={() => {
@@ -971,7 +994,9 @@ export function Sidebar({
               />
               <span className="truncate">IPX Installation</span>
             </button>
+            )}
 
+            {!hiddenSections.has('crack_meters') && (
             <div className="space-y-1.5">
               <button
                 type="button"
@@ -1015,7 +1040,9 @@ export function Sidebar({
                 </div>
               )}
             </div>
+            )}
 
+            {!hiddenSections.has('manual_monitoring') && (
             <div className="space-y-1.5">
               <button
                 type="button"
@@ -1059,7 +1086,9 @@ export function Sidebar({
                 </div>
               )}
             </div>
+            )}
 
+            {!hiddenSections.has('shift_report') && (
             <button
               type="button"
               onClick={() => {
@@ -1080,7 +1109,9 @@ export function Sidebar({
               />
               <span className="truncate">Shift Report</span>
             </button>
+            )}
 
+            {!hiddenSections.has('reports') && (
             <button
               type="button"
               onClick={() => {
@@ -1108,7 +1139,9 @@ export function Sidebar({
                 </span>
               )}
             </button>
+            )}
 
+            {!hiddenSections.has('backup') && (
             <button
               type="button"
               onClick={() => {
@@ -1129,7 +1162,9 @@ export function Sidebar({
               />
               <span className="truncate">Backup &amp; Sync</span>
             </button>
+            )}
 
+            {!hiddenSections.has('changelog') && (
             <button
               type="button"
               onClick={() => {
@@ -1150,6 +1185,7 @@ export function Sidebar({
               />
               <span className="truncate">Changelog</span>
             </button>
+            )}
           </nav>
         </div>
       </aside>

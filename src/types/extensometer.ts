@@ -444,6 +444,8 @@ export interface LevellingSurveyEpoch {
 }
 
 export interface LevellingBackgroundMap {
+  id?: string;
+  name?: string;
   dataUrl: string;
   fileName: string;
   widthPx: number;
@@ -453,7 +455,13 @@ export interface LevellingBackgroundMap {
   maxEasting: number;
   minNorthing: number;
   maxNorthing: number;
+  centerEasting?: number;
+  centerNorthing?: number;
+  worldWidthM?: number;
+  worldHeightM?: number;
+  rotationDeg?: number;
   opacity: number;
+  contrastBoost?: boolean;
   georeferenced: boolean;
 }
 
@@ -488,8 +496,11 @@ export interface LevellingProjectData {
   connectSetLines?: boolean;
   baselineSurveyId?: string;
   backgroundMap?: LevellingBackgroundMap;
+  backgroundMaps?: LevellingBackgroundMap[];
+  activeBackgroundMapId?: string | null;
   heatmap: LevellingHeatmapConfig;
   verticalExaggeration: number;
+  surfaceOpacity?: number;
   show3dSurface: boolean;
   showZeroPlane: boolean;
   showWireframe: boolean;

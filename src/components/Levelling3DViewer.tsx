@@ -36,8 +36,12 @@ interface Levelling3DViewerProps {
   onSelectSurveyId: (id: string) => void;
   baselineLabel: string;
   backgroundMap?: LevellingBackgroundMap;
+  backgroundMaps?: LevellingBackgroundMap[];
+  activeBackgroundMapId?: string | null;
+  onSelectBackgroundMapId?: (id: string | null) => void;
   heatmap: LevellingHeatmapConfig;
   verticalExaggeration: number;
+  surfaceOpacity?: number;
   show3dSurface: boolean;
   showZeroPlane: boolean;
   showWireframe: boolean;
@@ -49,6 +53,7 @@ interface Levelling3DViewerProps {
   onSelectPointId: (id: string | null) => void;
   onChangeViewSetting: (patch: {
     verticalExaggeration?: number;
+    surfaceOpacity?: number;
     show3dSurface?: boolean;
     showZeroPlane?: boolean;
     showWireframe?: boolean;
@@ -117,8 +122,12 @@ export function Levelling3DViewer({
   onSelectSurveyId,
   baselineLabel,
   backgroundMap,
+  backgroundMaps = [],
+  activeBackgroundMapId,
+  onSelectBackgroundMapId,
   heatmap,
   verticalExaggeration,
+  surfaceOpacity,
   show3dSurface,
   showZeroPlane,
   showWireframe,
@@ -134,6 +143,7 @@ export function Levelling3DViewer({
 }: Levelling3DViewerProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [showBgMapLayer, setShowBgMapLayer] = useState(true);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [projectedLabels, setProjectedLabels] = useState<ProjectedLabel[]>([]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -143,6 +153,7 @@ export function Levelling3DViewer({
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
     controls: OrbitControls;
+    keyLight: THREE.DirectionalLight;
     dynamicGroup: THREE.Group;
     mapGroup: THREE.Group;
     pickTargets: THREE.Object3D[];
@@ -280,7 +291,7 @@ export function Levelling3DViewer({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xf1f5f9);
-    scene.fog = new THREE.Fog(0xf1f5f9, 140, 520);
+    scene.fog = new THREE.Fog(0xf1f5f9, 450, 2200);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
@@ -293,8 +304,8 @@ export function Levelling3DViewer({
     const height = Math.max(240, container.clientHeight);
     renderer.setSize(width, height, false);
 
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 1200);
-    camera.position.set(36, 32, 38);
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.2, 4000);
+    camera.position.set(0, 62, 0.01);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
@@ -364,6 +375,7 @@ export function Levelling3DViewer({
       scene,
       camera,
       controls,
+      keyLight,
       dynamicGroup,
       mapGroup,
       pickTargets: [] as THREE.Object3D[],
@@ -371,7 +383,7 @@ export function Levelling3DViewer({
       siteSpan: 45,
       requestRender: () => {},
       animatingPreset: false,
-      presetCamPos: new THREE.Vector3(36, 32, 38),
+      presetCamPos: new THREE.Vector3(0, 62, 0.01),
       presetTarget: new THREE.Vector3(0, 0, 0),
     };
 
@@ -558,66 +570,117 @@ export function Levelling3DViewer({
     };
   }, [updateProjectedLabels]);
 
-  // Update background map layer independently when map/bounds/opacity change
+  // Update background map layer independently when map/bounds/opacity/contrast change
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
     disposeObject3D(engine.mapGroup);
     engine.mapGroup.clear();
 
-    if (!backgroundMap?.dataUrl) {
+    if (!backgroundMap?.dataUrl || !showBgMapLayer) {
       engine.requestRender();
       return;
     }
 
     let cancelled = false;
-    const loader = new THREE.TextureLoader();
-    loader.load(
-      backgroundMap.dataUrl,
-      (texture) => {
-        if (cancelled) {
-          texture.dispose();
-          return;
+    const img = new Image();
+    img.onload = () => {
+      if (cancelled) return;
+
+      let texture: THREE.Texture;
+      if (backgroundMap.contrastBoost) {
+        const c = document.createElement('canvas');
+        c.width = img.naturalWidth || backgroundMap.widthPx || 1024;
+        c.height = img.naturalHeight || backgroundMap.heightPx || 1024;
+        const ctx = c.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, c.width, c.height);
+          ctx.drawImage(img, 0, 0, c.width, c.height);
+          try {
+            const imgData = ctx.getImageData(0, 0, c.width, c.height);
+            const d = imgData.data;
+            // Boost thin faint CAD lines/text against light backgrounds
+            for (let i = 0; i < d.length; i += 4) {
+              const r = d[i];
+              const g = d[i + 1];
+              const b = d[i + 2];
+              const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+              if (lum < 244) {
+                const factor = lum > 175 ? 0.38 : 0.62;
+                d[i] = Math.max(0, Math.round(r * factor));
+                d[i + 1] = Math.max(0, Math.round(g * factor));
+                d[i + 2] = Math.max(0, Math.round(b * factor));
+              }
+            }
+            ctx.putImageData(imgData, 0, 0);
+          } catch {
+            // fallback cleanly if canvas pixels restricted
+          }
+          texture = new THREE.CanvasTexture(c);
+        } else {
+          texture = new THREE.Texture(img);
         }
-        texture.colorSpace = THREE.SRGBColorSpace;
-        texture.anisotropy = engine.renderer.capabilities.getMaxAnisotropy();
-        const widthM = Math.max(1, backgroundMap.maxEasting - backgroundMap.minEasting);
-        const heightM = Math.max(1, backgroundMap.maxNorthing - backgroundMap.minNorthing);
-        const geo = new THREE.PlaneGeometry(widthM, heightM);
-        const mat = new THREE.MeshStandardMaterial({
-          map: texture,
-          roughness: 0.9,
-          metalness: 0.0,
-          transparent: backgroundMap.opacity < 0.99,
-          opacity: backgroundMap.opacity,
-          side: THREE.DoubleSide,
-          polygonOffset: true,
-          polygonOffsetFactor: 1,
-          polygonOffsetUnits: 1,
-        });
-        const mesh = new THREE.Mesh(geo, mat);
-        mesh.rotation.x = -Math.PI / 2;
-        const mapCenterX =
-          (backgroundMap.minEasting + backgroundMap.maxEasting) / 2 - siteFrame.centerE;
-        const mapCenterZ = -(
-          (backgroundMap.minNorthing + backgroundMap.maxNorthing) / 2 -
-          siteFrame.centerN
-        );
-        mesh.position.set(mapCenterX, -0.04, mapCenterZ);
-        mesh.receiveShadow = true;
-        engine.mapGroup.add(mesh);
-        engine.requestRender();
-      },
-      undefined,
-      () => {
-        // ignore texture load errors cleanly
+      } else {
+        texture = new THREE.Texture(img);
       }
-    );
+
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = engine.renderer.capabilities.getMaxAnisotropy();
+      texture.minFilter = THREE.LinearMipmapLinearFilter;
+      texture.magFilter = THREE.LinearFilter;
+      texture.needsUpdate = true;
+
+      const widthM = Math.max(
+        1,
+        backgroundMap.worldWidthM ??
+          Math.abs(backgroundMap.maxEasting - backgroundMap.minEasting)
+      );
+      const heightM = Math.max(
+        1,
+        backgroundMap.worldHeightM ??
+          Math.abs(backgroundMap.maxNorthing - backgroundMap.minNorthing)
+      );
+      const geo = new THREE.PlaneGeometry(widthM, heightM);
+      // Use unlit MeshBasicMaterial with toneMapped:false so CAD plans stay crisp and never wash out
+      const mat = new THREE.MeshBasicMaterial({
+        map: texture,
+        toneMapped: false,
+        transparent: backgroundMap.opacity < 0.99,
+        opacity: Math.max(0.05, Math.min(1, backgroundMap.opacity)),
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+
+      const centerE =
+        backgroundMap.centerEasting ??
+        (backgroundMap.minEasting + backgroundMap.maxEasting) / 2;
+      const centerN =
+        backgroundMap.centerNorthing ??
+        (backgroundMap.minNorthing + backgroundMap.maxNorthing) / 2;
+      const rotationRad = ((backgroundMap.rotationDeg ?? 0) * Math.PI) / 180;
+
+      const holder = new THREE.Group();
+      holder.position.set(
+        centerE - siteFrame.centerE,
+        -0.02,
+        -(centerN - siteFrame.centerN)
+      );
+      holder.rotation.y = rotationRad;
+      holder.add(mesh);
+      engine.mapGroup.add(holder);
+      engine.requestRender();
+    };
+    img.src = backgroundMap.dataUrl;
 
     return () => {
       cancelled = true;
     };
-  }, [backgroundMap, siteFrame.centerE, siteFrame.centerN]);
+  }, [backgroundMap, showBgMapLayer, siteFrame.centerE, siteFrame.centerN]);
 
   // Rebuild dynamic 3D ground surface, reference grid, and composite survey pins
   useEffect(() => {
@@ -630,8 +693,30 @@ export function Levelling3DViewer({
     engine.siteSpan = siteFrame.span;
 
     const span = siteFrame.span;
-    const gridSize = Math.ceil(span * 1.35 / 5) * 5;
+    // Dynamically scale fog, camera far clipping & orbit limits so wide CAD maps never fog out
+    engine.camera.near = Math.max(0.1, span * 0.002);
+    engine.camera.far = Math.max(2400, span * 18);
+    engine.camera.updateProjectionMatrix();
+    engine.controls.maxDistance = Math.max(500, span * 6);
+    engine.controls.minDistance = Math.max(2, span * 0.04);
+    engine.scene.fog = new THREE.Fog(
+      0xf1f5f9,
+      Math.max(450, span * 5),
+      Math.max(1600, span * 15)
+    );
+    if (engine.keyLight.castShadow) {
+      const shSpan = Math.max(45, span * 0.75);
+      engine.keyLight.shadow.camera.left = -shSpan;
+      engine.keyLight.shadow.camera.right = shSpan;
+      engine.keyLight.shadow.camera.top = shSpan;
+      engine.keyLight.shadow.camera.bottom = -shSpan;
+      engine.keyLight.shadow.camera.far = Math.max(300, span * 4);
+      engine.keyLight.shadow.camera.updateProjectionMatrix();
+    }
+
+    const gridSize = Math.ceil((span * 1.35) / 5) * 5;
     const divisions = Math.min(40, Math.max(10, Math.round(gridSize / 2.5)));
+    const hasActiveBgMap = Boolean(backgroundMap?.dataUrl && showBgMapLayer);
 
     // Reference Zero Datum Grid (Y = 0)
     if (showZeroPlane) {
@@ -647,22 +732,25 @@ export function Levelling3DViewer({
         : [gridHelper.material];
       mats.forEach((m) => {
         m.transparent = true;
-        m.opacity = 0.55;
+        m.opacity = hasActiveBgMap ? 0.28 : 0.55;
       });
       engine.dynamicGroup.add(gridHelper);
 
-      const zeroPlateGeo = new THREE.PlaneGeometry(gridSize, gridSize);
-      const zeroPlateMat = new THREE.MeshBasicMaterial({
-        color: 0xe2e8f0,
-        transparent: true,
-        opacity: 0.16,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-      const zeroPlate = new THREE.Mesh(zeroPlateGeo, zeroPlateMat);
-      zeroPlate.rotation.x = -Math.PI / 2;
-      zeroPlate.position.y = -0.005;
-      engine.dynamicGroup.add(zeroPlate);
+      // Avoid putting a grey translucent veil over uploaded CAD/photo maps
+      if (!hasActiveBgMap) {
+        const zeroPlateGeo = new THREE.PlaneGeometry(gridSize, gridSize);
+        const zeroPlateMat = new THREE.MeshBasicMaterial({
+          color: 0xe2e8f0,
+          transparent: true,
+          opacity: 0.16,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+        const zeroPlate = new THREE.Mesh(zeroPlateGeo, zeroPlateMat);
+        zeroPlate.rotation.x = -Math.PI / 2;
+        zeroPlate.position.y = -0.005;
+        engine.dynamicGroup.add(zeroPlate);
+      }
     }
 
     // North Arrow indicator on -Z (Northing+) edge
@@ -763,12 +851,17 @@ export function Levelling3DViewer({
         surfGeo.setIndex(indices);
         surfGeo.computeVertexNormals();
 
+        const activeSurfaceOpacity = Math.max(
+          0.15,
+          Math.min(1, surfaceOpacity ?? (hasActiveBgMap ? 0.56 : 0.88))
+        );
         const surfMat = new THREE.MeshStandardMaterial({
           vertexColors: true,
           roughness: 0.58,
           metalness: 0.06,
           transparent: true,
-          opacity: 0.88,
+          opacity: activeSurfaceOpacity,
+          depthWrite: activeSurfaceOpacity >= 0.9,
           side: THREE.DoubleSide,
         });
         const surfMesh = new THREE.Mesh(surfGeo, surfMat);
@@ -969,8 +1062,11 @@ export function Levelling3DViewer({
   }, [
     visibleRows,
     siteFrame,
+    backgroundMap?.dataUrl,
+    showBgMapLayer,
     heatmap,
     verticalExaggeration,
+    surfaceOpacity,
     show3dSurface,
     showZeroPlane,
     showWireframe,
@@ -1000,17 +1096,17 @@ export function Levelling3DViewer({
     engine.requestRender();
   }, []);
 
-  // Snap to clean Isometric view when site span changes significantly on initial load
+  // Snap to Top Plan view when site span changes significantly on initial load
   const lastCenteredKeyRef = useRef<string>('');
   useEffect(() => {
     const key = `${Math.round(siteFrame.centerE)}-${Math.round(siteFrame.centerN)}-${Math.round(siteFrame.span)}`;
     const hasContent =
-      points.length > 0 || Boolean(backgroundMap) || referenceLines.length > 0;
+      points.length > 0 || Boolean(backgroundMap?.dataUrl) || referenceLines.length > 0;
     if (hasContent && lastCenteredKeyRef.current !== key) {
       lastCenteredKeyRef.current = key;
-      applyCameraPreset('iso');
+      applyCameraPreset('top');
     }
-  }, [points.length, siteFrame, applyCameraPreset]);
+  }, [points.length, backgroundMap?.dataUrl, referenceLines.length, siteFrame, applyCameraPreset]);
 
   const captureCompositePng = useCallback((): string | null => {
     const engine = engineRef.current;
@@ -1268,8 +1364,8 @@ export function Levelling3DViewer({
             <div className="flex flex-wrap items-center gap-1">
               {(
                 [
-                  { id: 'iso', label: '3D Iso' },
                   { id: 'top', label: 'Top Plan' },
+                  { id: 'iso', label: '3D Iso' },
                   { id: 'south', label: 'Front' },
                   { id: 'east', label: 'Side' },
                 ] as const
@@ -1285,8 +1381,8 @@ export function Levelling3DViewer({
               ))}
               <button
                 type="button"
-                onClick={() => applyCameraPreset('iso')}
-                title="Reset camera view"
+                onClick={() => applyCameraPreset('top')}
+                title="Reset to Top Plan view"
                 className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1346,6 +1442,65 @@ export function Levelling3DViewer({
                 <Layers className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Layers:</span>
               </span>
+              {backgroundMaps.length > 1 && onSelectBackgroundMapId ? (
+                <div className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 p-0.5 gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowBgMapLayer(false);
+                      onSelectBackgroundMapId(null);
+                    }}
+                    className={`min-h-[28px] rounded px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      !showBgMapLayer || activeBackgroundMapId === null
+                        ? 'bg-slate-800 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    No BG
+                  </button>
+                  {backgroundMaps.map((bm, idx) => {
+                    const bmId = bm.id || `bg-${idx}`;
+                    const isSelectedBg =
+                      showBgMapLayer &&
+                      activeBackgroundMapId !== null &&
+                      (backgroundMap?.id === bmId ||
+                        activeBackgroundMapId === bmId ||
+                        (!activeBackgroundMapId && idx === 0));
+                    return (
+                      <button
+                        key={bmId}
+                        type="button"
+                        onClick={() => {
+                          setShowBgMapLayer(true);
+                          onSelectBackgroundMapId(bmId);
+                        }}
+                        title={bm.fileName}
+                        className={`min-h-[28px] max-w-[130px] truncate rounded px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                          isSelectedBg
+                            ? 'bg-sky-600 text-white'
+                            : 'text-slate-700 hover:bg-white'
+                        }`}
+                      >
+                        {bm.name || bm.fileName}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                backgroundMap?.dataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setShowBgMapLayer((v) => !v)}
+                    className={`min-h-[32px] rounded-md border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      showBgMapLayer
+                        ? 'border-sky-600 bg-sky-50 text-sky-900'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    BG Map
+                  </button>
+                )
+              )}
               {(
                 [
                   {
@@ -1395,31 +1550,65 @@ export function Levelling3DViewer({
               ))}
             </div>
 
-            <div className="flex items-center gap-2 text-xs">
-              <label
-                htmlFor="levelling-exag-select"
-                className="font-medium text-slate-600 whitespace-nowrap"
-              >
-                Vertical Exaggeration:
-              </label>
-              <select
-                id="levelling-exag-select"
-                value={verticalExaggeration}
-                onChange={(e) =>
-                  onChangeViewSetting({
-                    verticalExaggeration: Number(e.target.value),
-                  })
-                }
-                className="min-h-[32px] rounded-md border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900"
-              >
-                <option value={25}>×25</option>
-                <option value={50}>×50</option>
-                <option value={100}>×100</option>
-                <option value={150}>×150</option>
-                <option value={200}>×200</option>
-                <option value={400}>×400</option>
-                <option value={750}>×750</option>
-              </select>
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              {show3dSurface && (
+                <div className="flex items-center gap-1.5">
+                  <label
+                    htmlFor="levelling-surf-opacity"
+                    className="font-medium text-slate-600 whitespace-nowrap"
+                  >
+                    Ground{' '}
+                    {Math.round(
+                      (surfaceOpacity ?? (backgroundMap?.dataUrl ? 0.56 : 0.88)) *
+                        100
+                    )}
+                    %:
+                  </label>
+                  <input
+                    id="levelling-surf-opacity"
+                    type="range"
+                    min={20}
+                    max={95}
+                    value={Math.round(
+                      (surfaceOpacity ?? (backgroundMap?.dataUrl ? 0.56 : 0.88)) *
+                        100
+                    )}
+                    onChange={(e) =>
+                      onChangeViewSetting({
+                        surfaceOpacity: Number(e.target.value) / 100,
+                      })
+                    }
+                    className="w-16 accent-sky-600"
+                  />
+                </div>
+              )}
+
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor="levelling-exag-select"
+                  className="font-medium text-slate-600 whitespace-nowrap"
+                >
+                  Vertical:
+                </label>
+                <select
+                  id="levelling-exag-select"
+                  value={verticalExaggeration}
+                  onChange={(e) =>
+                    onChangeViewSetting({
+                      verticalExaggeration: Number(e.target.value),
+                    })
+                  }
+                  className="min-h-[32px] rounded-md border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900"
+                >
+                  <option value={25}>×25</option>
+                  <option value={50}>×50</option>
+                  <option value={100}>×100</option>
+                  <option value={150}>×150</option>
+                  <option value={200}>×200</option>
+                  <option value={400}>×400</option>
+                  <option value={750}>×750</option>
+                </select>
+              </div>
             </div>
           </div>
         </div>

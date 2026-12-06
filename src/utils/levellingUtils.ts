@@ -437,7 +437,7 @@ export async function processBackgroundMapFile(
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, sourceCanvas.width, sourceCanvas.height);
     await page.render({ canvasContext: ctx, viewport, canvas: sourceCanvas }).promise;
-  } else {
+    } else {
     const url = URL.createObjectURL(file);
     try {
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -446,7 +446,7 @@ export async function processBackgroundMapFile(
         el.onerror = () => reject(new Error('Could not decode drawing image.'));
         el.src = url;
       });
-      const maxDim = 2048;
+      const maxDim = 2560;
       const ratio = Math.min(
         1,
         maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1)
@@ -464,9 +464,15 @@ export async function processBackgroundMapFile(
     }
   }
 
-  let dataUrl = sourceCanvas.toDataURL('image/jpeg', 0.86);
-  if (dataUrl.length > 900_000) {
-    dataUrl = sourceCanvas.toDataURL('image/jpeg', 0.72);
+  const preferPng = lower.endsWith('.png') || lower.endsWith('.svg') || lower.endsWith('.pdf');
+  let dataUrl = preferPng
+    ? sourceCanvas.toDataURL('image/png')
+    : sourceCanvas.toDataURL('image/jpeg', 0.92);
+  if (dataUrl.length > 1_450_000) {
+    dataUrl = sourceCanvas.toDataURL('image/jpeg', 0.9);
+  }
+  if (dataUrl.length > 1_450_000) {
+    dataUrl = sourceCanvas.toDataURL('image/jpeg', 0.82);
   }
   const sizeKb = Math.round((dataUrl.length * 3) / 4 / 1024);
 
@@ -479,8 +485,6 @@ export async function processBackgroundMapFile(
     if (wf) {
       const origW = sourceCanvas.width;
       const origH = sourceCanvas.height;
-      // If image was downsampled, world file still aligns when original aspect matches;
-      // scale pixel sizes proportionally using natural image dimensions if possible.
       let naturalW = origW;
       let naturalH = origH;
       if (!lower.endsWith('.pdf')) {
@@ -514,14 +518,19 @@ export async function processBackgroundMapFile(
     }
   }
 
+  const cleanBaseName = file.name.replace(/\.[^/.]+$/, '').trim() || file.name;
+
   return {
+    id: `bg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: cleanBaseName,
     dataUrl,
     fileName: file.name,
     widthPx: sourceCanvas.width,
     heightPx: sourceCanvas.height,
     sizeKb,
     ...bounds,
-    opacity: 0.78,
+    opacity: 1,
+    contrastBoost: false,
     georeferenced,
   };
 }
@@ -963,3 +972,205 @@ export function createSampleLevellingData(): LevellingProjectData {
     verticalExaggeration: 200,
   };
 }
+
+export function normalizeBackgroundMapEntry(
+  map: LevellingBackgroundMap,
+  fallbackIndex = 0
+): LevellingBackgroundMap {
+  return {
+    ...map,
+    id: map.id || `bg-legacy-${fallbackIndex}`,
+    name:
+      map.name?.trim() ||
+      map.fileName.replace(/\.[^/.]+$/, '').trim() ||
+      `Map ${fallbackIndex + 1}`,
+  };
+}
+
+export function getLevellingBackgroundMaps(data: LevellingProjectData): {
+  maps: LevellingBackgroundMap[];
+  activeMap: LevellingBackgroundMap | undefined;
+} {
+  const rawList =
+    Array.isArray(data.backgroundMaps) && data.backgroundMaps.length > 0
+      ? data.backgroundMaps
+      : data.backgroundMap
+      ? [data.backgroundMap]
+      : [];
+
+  const maps = rawList.map((m, idx) => normalizeBackgroundMapEntry(m, idx));
+  if (maps.length === 0 || data.activeBackgroundMapId === null) {
+    return { maps, activeMap: undefined };
+  }
+  const activeMap =
+    (data.activeBackgroundMapId
+      ? maps.find((m) => m.id === data.activeBackgroundMapId)
+      : undefined) ?? maps[0];
+
+  return { maps, activeMap };
+}
+
+export function withUpdatedBackgroundMaps(
+  data: LevellingProjectData,
+  nextMaps: LevellingBackgroundMap[],
+  nextActiveId: string | null | undefined
+): LevellingProjectData {
+  const normalized = nextMaps.map((m, idx) => normalizeBackgroundMapEntry(m, idx));
+  if (normalized.length === 0) {
+    return {
+      ...data,
+      backgroundMaps: [],
+      activeBackgroundMapId: null,
+      backgroundMap: undefined,
+    };
+  }
+  const resolvedActive =
+    nextActiveId === null
+      ? undefined
+      : normalized.find((m) => m.id === nextActiveId) ?? normalized[0];
+  return {
+    ...data,
+    backgroundMaps: normalized,
+    activeBackgroundMapId: nextActiveId === null ? null : resolvedActive?.id ?? null,
+    backgroundMap: resolvedActive,
+  };
+}
+
+export function mapNormPixelToSiteCoord(
+  map: LevellingBackgroundMap,
+  normX: number,
+  normY: number
+): { easting: number; northing: number } {
+  const cx = map.centerEasting ?? (map.minEasting + map.maxEasting) / 2;
+  const cy = map.centerNorthing ?? (map.minNorthing + map.maxNorthing) / 2;
+  const wM = map.worldWidthM ?? Math.abs(map.maxEasting - map.minEasting);
+  const hM = map.worldHeightM ?? Math.abs(map.maxNorthing - map.minNorthing);
+  const rad = ((map.rotationDeg ?? 0) * Math.PI) / 180;
+  const lx = (normX - 0.5) * wM;
+  const ly = (0.5 - normY) * hM;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return {
+    easting: cx + lx * cos - ly * sin,
+    northing: cy + lx * sin + ly * cos,
+  };
+}
+
+export function siteCoordToMapNormPixel(
+  map: LevellingBackgroundMap,
+  easting: number,
+  northing: number
+): { normX: number; normY: number } | null {
+  const wM = map.worldWidthM ?? Math.abs(map.maxEasting - map.minEasting);
+  const hM = map.worldHeightM ?? Math.abs(map.maxNorthing - map.minNorthing);
+  if (wM <= 1e-6 || hM <= 1e-6) return null;
+  const cx = map.centerEasting ?? (map.minEasting + map.maxEasting) / 2;
+  const cy = map.centerNorthing ?? (map.minNorthing + map.maxNorthing) / 2;
+  const rad = -(((map.rotationDeg ?? 0) * Math.PI) / 180);
+  const dx = easting - cx;
+  const dy = northing - cy;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const lx = dx * cos - dy * sin;
+  const ly = dx * sin + dy * cos;
+  return {
+    normX: lx / wM + 0.5,
+    normY: 0.5 - ly / hM,
+  };
+}
+
+export interface TwoPointAlignmentResult {
+  patch: Partial<LevellingBackgroundMap>;
+  scaleMPerPx: number;
+  rotationDeg: number;
+  worldWidthM: number;
+  worldHeightM: number;
+}
+
+export function computeTwoPointMapAlignment(
+  map: Pick<LevellingBackgroundMap, 'widthPx' | 'heightPx'>,
+  p1Norm: { x: number; y: number },
+  p1Site: { easting: number; northing: number },
+  p2Norm: { x: number; y: number },
+  p2Site: { easting: number; northing: number }
+): TwoPointAlignmentResult | null {
+  const wPx = Math.max(1, map.widthPx);
+  const hPx = Math.max(1, map.heightPx);
+
+  const px1 = p1Norm.x * wPx;
+  const py1 = p1Norm.y * hPx;
+  const px2 = p2Norm.x * wPx;
+  const py2 = p2Norm.y * hPx;
+
+  const dxPx = px2 - px1;
+  const dyPx = -(py2 - py1); // image Up = +Northing
+  const distPx = Math.hypot(dxPx, dyPx);
+
+  const dE = p2Site.easting - p1Site.easting;
+  const dN = p2Site.northing - p1Site.northing;
+  const distM = Math.hypot(dE, dN);
+
+  if (distPx < 4 || distM < 0.05) {
+    return null;
+  }
+
+  const scaleMPerPx = distM / distPx;
+  const worldWidthM = roundPrecision(wPx * scaleMPerPx, 3);
+  const worldHeightM = roundPrecision(hPx * scaleMPerPx, 3);
+  const rad = Math.atan2(dN, dE) - Math.atan2(dyPx, dxPx);
+  let rotationDeg = (rad * 180) / Math.PI;
+  while (rotationDeg > 180) rotationDeg -= 360;
+  while (rotationDeg < -180) rotationDeg += 360;
+
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+
+  const local1E = (px1 - wPx / 2) * scaleMPerPx;
+  const local1N = (hPx / 2 - py1) * scaleMPerPx;
+  const off1E = local1E * cos - local1N * sin;
+  const off1N = local1E * sin + local1N * cos;
+
+  const centerEasting = roundPrecision(p1Site.easting - off1E, 3);
+  const centerNorthing = roundPrecision(p1Site.northing - off1N, 3);
+
+  const halfW = worldWidthM / 2;
+  const halfH = worldHeightM / 2;
+  const corners = [
+    [-halfW, -halfH],
+    [halfW, -halfH],
+    [halfW, halfH],
+    [-halfW, halfH],
+  ];
+  let minE = Infinity;
+  let maxE = -Infinity;
+  let minN = Infinity;
+  let maxN = -Infinity;
+  for (const [cx, cy] of corners) {
+    const e = centerEasting + cx * cos - cy * sin;
+    const n = centerNorthing + cx * sin + cy * cos;
+    if (e < minE) minE = e;
+    if (e > maxE) maxE = e;
+    if (n < minN) minN = n;
+    if (n > maxN) maxN = n;
+  }
+
+  return {
+    scaleMPerPx,
+    rotationDeg: roundPrecision(rotationDeg, 2),
+    worldWidthM,
+    worldHeightM,
+    patch: {
+      centerEasting,
+      centerNorthing,
+      worldWidthM,
+      worldHeightM,
+      rotationDeg: roundPrecision(rotationDeg, 2),
+      minEasting: roundPrecision(minE, 3),
+      maxEasting: roundPrecision(maxE, 3),
+      minNorthing: roundPrecision(minN, 3),
+      maxNorthing: roundPrecision(maxN, 3),
+      georeferenced: true,
+    },
+  };
+}
+

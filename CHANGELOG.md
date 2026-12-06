@@ -4,6 +4,21 @@ This file records every feature, configuration update, and bug fix implemented i
 
 ---
 
+## Revision 20 — `v1.20` · Manual Monitoring → Levelling (3D Site Sketch, Ground Surface & Trigger Heatmap) (`2026-12-05`)
+- **Manual Monitoring → Levelling Workspace (`src/components/LevellingView.tsx`, `src/utils/levellingUtils.ts`, `src/types/extensometer.ts`)**:
+  - Updated app version to **`1.20`** (`Revision 20`) and desktop installer version to **`1.20.0`**.
+  - Added a new **Manual Monitoring** section in the left-hand menu with its first sub-module **Levelling** stored per project (`project.levellingData`) across local storage, JSON backups, and desktop updates.
+  - Added Excel/CSV **Coordinates Upload** (`Point ID`, `Set`, `Easting`, `Northing`, optional `Initial Level`) plus downloadable coordinates & levels templates, manual point/survey entry, and an ID-matched **Levels Upload** preview modal (supporting single-level sheets, long date-stamped logs, and wide multi-date columns).
+- **3D Interactive Site Sketch & Ground Movement Surface (`src/components/Levelling3DViewer.tsx`)**:
+  - Added a Three.js 3D viewport showing levelling markers in Easting/Northing coordinates with orbit rotation, zoom/pan, camera presets (`Iso`, `Top Plan`, `South`, `East`), zero-datum reference grid, and an epoch timeline slider.
+  - Added **Background Map / Site Photo Upload** (`PNG`, `JPG`, `WebP`, `SVG`, and Page-1 `PDF`) with optional ESRI World File (`.pgw` / `.jgw` / `.wld`) or manual Easting/Northing corner alignment, opacity control, and resolution/format guidance.
+  - Added an **Interpolated 3D Ground Deformation Surface** (IDW mesh constrained inside the point perimeter with adjustable `×25–×750` vertical exaggeration and optional wireframe) and **Toggleable Heatmap** with user-configurable trigger thresholds and custom colours.
+- **Displacement Graphs & Exports (`src/components/LevellingGraphsView.tsx`, `src/utils/excel.ts`, `src/utils/schematicExport.ts`)**:
+  - Added MagEx-style time-series displacement curves (`Δ vs Baseline (mm)`, `Δ vs Previous (mm)`, `Reduced Level (m)`) with Equal-Steps / Time-Scale X axis, horizontal trigger reference lines, and toggles for entire **Sets** or **Individual Points**.
+  - Added **Export PNG** (3D site/ground snapshot & graph PNG), **Export Excel (.xlsx)** (overview, points & displacements, level matrix, displacement matrix), and **Export PDF Report** (with embedded 3D presentation image, trigger legend, and displacements table).
+
+---
+
 ## Revision 19 — `v1.19` · VWP Installation Types & Crack Meters (Tell Tale Cracks Scanner) (`2026-12-05`)
 - **VWP Installation Type Selection (`src/types/extensometer.ts`, `src/utils/calculations.ts`, `src/components/VwpInstallationView.tsx`)**:
   - Updated app version to **`1.19`** (`Revision 19`).

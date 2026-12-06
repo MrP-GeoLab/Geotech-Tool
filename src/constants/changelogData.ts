@@ -10,6 +10,30 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    revision: 21,
+    version: '1.21',
+    date: '2026-12-06',
+    title: 'Levelling Project Tools, High-Contrast Maps, Tab Settings & Android GitHub Updates',
+    added: [
+      'Workspace Tree Tab Settings: added a gear button next to the top Menu button (and a "Tabs" control inside Workspace Mode) so engineers can toggle unneeded modules on or off without removing any saved data.',
+      'Android GitHub App Updates: added automatic startup checks and a top-bar "Updates" dialog in the Capacitor Android app to check GitHub Releases, configure the repository, and download new .apk builds directly — paired with a new GitHub Actions Android APK workflow (.github/workflows/build-android.yml).',
+      'Move Levelling Data to Another Project: added a "Move to Project" control in the Levelling Project Bar (with Merge or Replace options if the target project already contains points) while keeping MagEx, VWP, and Shift Report records untouched.',
+      'Direct Levelling Project Bar & Site Reference Lines: create new projects, switch between saved levelling projects, clear levelling data without affecting MagEx/VWP boreholes, remove unused projects, and draw site reference lines (retaining walls, tunnel axes) plus connected set polylines directly on the sketch.',
+      'Background Map Preview & Explicit Accept Flow: staged thumbnail preview with freely editable Min/Max Easting & Northing inputs, World File (.pgw/.jgw/.wld) support, "Fit to Points Extent", and clear "Accept & Show on 3D Sketch" / "Accept (Stay Here)" confirmation buttons.',
+      'Background Map Contrast & Visibility Controls: added a "Boost CAD Line Contrast" option to darken thin AutoCAD/PDF linework, raised default drawing opacity to 100%, added a quick "BG Map" toggle and a "Ground Opacity" slider so background plans stay clear beneath the 3D heatmap surface.',
+      'Multiple Saved Background Layers & 3D Switcher: store more than one background layer per levelling project (for example a crisp CAD Site Plan plus a Google Maps aerial photo), give each layer a name, and flip between "No BG" or any saved layer directly from the 3D Site & Ground toolbar.',
+      'Interactive 2-Point CAD / Survey Grid → Photo Aligner: align Google Maps screenshots or unscaled aerial photos onto the project Easting/Northing grid by clicking 2 matching points (A & B) on the CAD drawing (or snapping to survey points/lines) and on the photo — automatically calculating shift, uniform scale (0% stretch), and rotation.',
+      'Displacement Graphs & Multi-Date History in Levelling PDF Reports: PDF exports now automatically embed high-DPI Displacement vs Baseline (mm) and Incremental vs Previous Survey (mm) graphs (complete with trigger threshold lines and point legends), show the Base Reading date and Survey Set dates at the top of each table column, and add a chronological Survey Dates & Settlement History matrix.',
+    ],
+    changed: [
+      'Renamed "Manual Readings" to "MagEx Readings" across the header, sidebar tree, MagEx installation notes, and graph PDF exports to keep MagEx borehole readings clearly distinct from Manual Monitoring -> Levelling.',
+      'Default Levelling Viewport Orientation: opening or loading a levelling site now defaults to Top Plan view (with 3D Iso, Front, Side, and mouse orbit still available anytime).',
+      'High-Visibility 3D Map Rendering: replaced lit tone-mapped background shading with crisp unlit rendering, removed the grey datum haze plate over uploaded maps, and scaled WebGL camera clipping and scene fog to wide coordinate extents.',
+      'Filtered PDF Reports to Visible Graph Sets & Points: the Levelling PDF Report now exports strictly the Sets, individual Points, and Survey Epochs currently toggled on in the Displacement Graphs and 3D view.',
+      'Updated app version to 1.21 (Revision 21) and Windows desktop installer version to 1.21.0.',
+    ],
+  },
+  {
     revision: 20,
     version: '1.20',
     date: '2026-12-05',
