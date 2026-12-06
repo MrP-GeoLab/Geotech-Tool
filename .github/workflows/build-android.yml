@@ -59,7 +59,7 @@ jobs:
           fi
 
           if [ ! -d android ]; then
-            npm install --no-save @capacitor/core @capacitor/android @capacitor/cli
+            npm install --no-save @capacitor/core@^8.6.3 @capacitor/android@^8.6.3 @capacitor/cli@^8.6.3
             npx cap add android
           else
             npx cap sync android
