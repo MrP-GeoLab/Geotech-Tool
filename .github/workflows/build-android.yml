@@ -20,21 +20,21 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Install dependencies & build web dist
         env:
@@ -109,14 +109,14 @@ jobs:
           mkdir -p ../release-android
           if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
             echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > app/release-keystore.jks
-            ./gradlew assembleRelease \
+            ./gradlew assembleRelease --no-daemon \
               -Pandroid.injected.signing.store.file="$(pwd)/app/release-keystore.jks" \
               -Pandroid.injected.signing.store.password="${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" \
               -Pandroid.injected.signing.key.alias="${{ secrets.ANDROID_KEY_ALIAS }}" \
               -Pandroid.injected.signing.key.password="${{ secrets.ANDROID_KEY_PASSWORD }}"
             cp app/build/outputs/apk/release/app-release.apk "../release-android/Geotechnical-Installation-Tool-v${APP_SEMVER}.apk"
           else
-            ./gradlew assembleDebug
+            ./gradlew assembleDebug --no-daemon
             cp app/build/outputs/apk/debug/app-debug.apk "../release-android/Geotechnical-Installation-Tool-v${APP_SEMVER}.apk"
           fi
 
@@ -134,17 +134,20 @@ jobs:
 
       - name: Upload APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          files: |
-            release-android/Geotechnical-Installation-Tool-*.apk
-            release-android/android-latest.json
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view "${APP_TAG}" >/dev/null 2>&1; then
+            gh release create "${APP_TAG}" --title "${APP_TAG}" --generate-notes || true
+          fi
+          gh release upload "${APP_TAG}" \
+            "release-android/Geotechnical-Installation-Tool-${APP_TAG}.apk" \
+            "release-android/android-latest.json" \
+            --clobber
 
       - name: Upload APK Workflow Artifact (manual dispatch)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: android-apk-v${{ env.APP_SEMVER }}
           path: release-android/

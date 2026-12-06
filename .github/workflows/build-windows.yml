@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: 'Version to build (e.g. 1.19.0)'
+        description: 'Version to build (e.g. 1.21.0)'
         required: false
         default: ''
 
@@ -20,10 +20,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
 
@@ -45,9 +45,9 @@ jobs:
 
           $ymlPath = "desktop/electron-builder.yml"
           $yml = Get-Content $ymlPath -Raw
-          $yml = $yml -replace 'owner:\s*.*', "owner: $owner"
-          $yml = $yml -replace 'repo:\s*.*', "repo: $repo"
-          Set-Content $ymlPath $yml -Encoding UTF8
+          $yml = $yml -replace '(?m)^(\s*owner:).*', "`$1 $owner"
+          $yml = $yml -replace '(?m)^(\s*repo:).*', "`$1 $repo"
+          [System.IO.File]::WriteAllText((Resolve-Path $ymlPath), $yml, [System.Text.UTF8Encoding]::new($false))
 
           $tagVersion = ""
           if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -match '^v?(\d+\.\d+(\.\d+)?)') {
@@ -63,11 +63,12 @@ jobs:
             $pkgPath = "desktop/package.json"
             $pkg = Get-Content $pkgPath -Raw | ConvertFrom-Json
             $pkg.version = $semver
-            $pkg | ConvertTo-Json -Depth 10 | Set-Content $pkgPath -Encoding UTF8
+            $json = $pkg | ConvertTo-Json -Depth 10
+            [System.IO.File]::WriteAllText((Resolve-Path $pkgPath), $json, [System.Text.UTF8Encoding]::new($false))
           }
 
       - name: Build & publish Windows NSIS installer + latest.yml
         working-directory: desktop
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --win --config electron-builder.yml --publish always
+        run: npx electron-builder --win --config electron-builder.yml --publish always -c.publish.releaseType=release
