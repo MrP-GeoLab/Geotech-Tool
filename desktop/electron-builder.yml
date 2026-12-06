@@ -16,7 +16,7 @@ win:
     - target: nsis
       arch:
         - x64
-  icon: build/icon.ico
+  icon: resources/icon.ico
 nsis:
   oneClick: false
   perMachine: false
@@ -24,8 +24,8 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Geotechnical Installation Tool
-  installerIcon: build/icon.ico
-  uninstallerIcon: build/icon.ico
+  installerIcon: resources/icon.ico
+  uninstallerIcon: resources/icon.ico
 publish:
   provider: github
   owner: YOUR_GITHUB_USERNAME
