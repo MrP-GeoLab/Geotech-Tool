@@ -10,12 +10,13 @@ files:
     to: dist
     filter:
       - '**/*'
+generateUpdatesFilesForAllChannels: true
 win:
   target:
     - target: nsis
       arch:
         - x64
-  icon: build/icon.png
+  icon: build/icon.ico
 nsis:
   oneClick: false
   perMachine: false
@@ -23,7 +24,10 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Geotechnical Installation Tool
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
 publish:
   provider: github
   owner: YOUR_GITHUB_USERNAME
   repo: geopulse-extensometer
+  releaseType: release
