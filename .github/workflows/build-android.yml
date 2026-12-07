@@ -36,6 +36,41 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
+      - name: Resolve release version & sync app version
+        shell: bash
+        run: |
+          RAW_VER="${{ github.ref_name }}"
+          INPUT_VER="${{ github.event.inputs.release_version }}"
+          if [ -n "$INPUT_VER" ]; then
+            RAW_VER="$INPUT_VER"
+          fi
+          CLEAN_VER=$(echo "$RAW_VER" | sed -E 's/^v?([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/')
+          if [ -z "$CLEAN_VER" ] || [ "$CLEAN_VER" = "$RAW_VER" ]; then
+            CLEAN_VER=$(node -e "const p=require('./package.json'); console.log(p.version || '1.22.0')")
+          fi
+
+          MAJOR=$(echo "$CLEAN_VER" | cut -d. -f1)
+          MINOR=$(echo "$CLEAN_VER" | cut -d. -f2)
+          PATCH=$(echo "$CLEAN_VER" | cut -d. -f3)
+          MAJOR=${MAJOR:-1}
+          MINOR=${MINOR:-0}
+          PATCH=${PATCH:-0}
+          SEMVER="${MAJOR}.${MINOR}.${PATCH}"
+          VCODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+
+          echo "APP_SEMVER=${SEMVER}" >> $GITHUB_ENV
+          echo "APP_TAG=v${SEMVER}" >> $GITHUB_ENV
+          echo "APP_VCODE=${VCODE}" >> $GITHUB_ENV
+
+          node -e "
+            const fs = require('fs');
+            if (fs.existsSync('src/constants/version.ts')) {
+              let vts = fs.readFileSync('src/constants/version.ts', 'utf8');
+              vts = vts.replace(/export const APP_VERSION = '[^']*';/, \"export const APP_VERSION = '${SEMVER}';\");
+              fs.writeFileSync('src/constants/version.ts', vts, 'utf8');
+            }
+          "
+
       - name: Install dependencies & build web dist
         env:
           VITE_GITHUB_REPO: ${{ github.repository }}
@@ -58,47 +93,54 @@ jobs:
           EOF
           fi
 
+          BOOTSTRAPPED_ANDROID="false"
           if [ ! -d android ]; then
             npm install --no-save @capacitor/core@^8.6.3 @capacitor/android@^8.6.3 @capacitor/cli@^8.6.3
             npx cap add android
+            BOOTSTRAPPED_ANDROID="true"
           else
             npx cap sync android
           fi
+          echo "BOOTSTRAPPED_ANDROID=${BOOTSTRAPPED_ANDROID}" >> $GITHUB_ENV
 
-      - name: Configure Android versionName, versionCode & permissions
+      - name: Configure Android versionName, versionCode, icons & permissions
         run: |
-          RAW_VER="${{ github.ref_name }}"
-          INPUT_VER="${{ github.event.inputs.release_version }}"
-          if [ -n "$INPUT_VER" ]; then
-            RAW_VER="$INPUT_VER"
-          fi
-          CLEAN_VER=$(echo "$RAW_VER" | sed -E 's/^v?([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/')
-          if [ -z "$CLEAN_VER" ] || [ "$CLEAN_VER" = "$RAW_VER" ]; then
-            CLEAN_VER=$(node -e "const p=require('./package.json'); console.log(p.version || '1.21.0')")
-          fi
-
-          MAJOR=$(echo "$CLEAN_VER" | cut -d. -f1)
-          MINOR=$(echo "$CLEAN_VER" | cut -d. -f2)
-          PATCH=$(echo "$CLEAN_VER" | cut -d. -f3)
-          MAJOR=${MAJOR:-1}
-          MINOR=${MINOR:-0}
-          PATCH=${PATCH:-0}
-          SEMVER="${MAJOR}.${MINOR}.${PATCH}"
-          VCODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
-
-          echo "APP_SEMVER=${SEMVER}" >> $GITHUB_ENV
-          echo "APP_TAG=v${SEMVER}" >> $GITHUB_ENV
-
           GRADLE_FILE="android/app/build.gradle"
           if [ -f "$GRADLE_FILE" ]; then
-            sed -i -E "s/versionCode[[:space:]]+[0-9]+/versionCode ${VCODE}/" "$GRADLE_FILE"
-            sed -i -E "s/versionName[[:space:]]+\"[^\"]+\"/versionName \"${SEMVER}\"/" "$GRADLE_FILE"
+            sed -i -E "s/versionCode[[:space:]]+[0-9]+/versionCode ${APP_VCODE}/" "$GRADLE_FILE"
+            sed -i -E "s/versionName[[:space:]]+\"[^\"]+\"/versionName \"${APP_SEMVER}\"/" "$GRADLE_FILE"
           fi
 
           MANIFEST_FILE="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST_FILE" ]; then
             if ! grep -q "REQUEST_INSTALL_PACKAGES" "$MANIFEST_FILE"; then
               sed -i 's|<application|<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application|' "$MANIFEST_FILE"
+            fi
+          fi
+
+          if [ "${BOOTSTRAPPED_ANDROID}" = "true" ] && [ -f "public/pwa-512x512.png" ]; then
+            ICON_SRC="public/pwa-512x512.png"
+            FG_SRC="public/pwa-maskable-512x512.png"
+            [ -f "$FG_SRC" ] || FG_SRC="$ICON_SRC"
+            if ! command -v magick >/dev/null 2>&1 && ! command -v convert >/dev/null 2>&1; then
+              sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick || true
+            fi
+            IMG_CMD=""
+            if command -v magick >/dev/null 2>&1; then
+              IMG_CMD="magick"
+            elif command -v convert >/dev/null 2>&1; then
+              IMG_CMD="convert"
+            fi
+            if [ -n "$IMG_CMD" ]; then
+              for entry in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
+                IFS=':' read -r dens sz fgsz <<< "$entry"
+                DIR="android/app/src/main/res/mipmap-${dens}"
+                if [ -d "$DIR" ]; then
+                  $IMG_CMD "$ICON_SRC" -resize "${sz}x${sz}" "$DIR/ic_launcher.png"
+                  $IMG_CMD "$ICON_SRC" -resize "${sz}x${sz}" "$DIR/ic_launcher_round.png"
+                  $IMG_CMD "$FG_SRC" -resize "${fgsz}x${fgsz}" "$DIR/ic_launcher_foreground.png"
+                fi
+              done
             fi
           fi
 

@@ -27,15 +27,6 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install web dependencies and build dist
-        run: |
-          npm install
-          npm run build
-
-      - name: Install desktop dependencies
-        working-directory: desktop
-        run: npm install
-
       - name: Configure GitHub auto-update repository & version
         shell: bash
         env:
@@ -65,9 +56,23 @@ jobs:
             const pkg = JSON.parse(fs.readFileSync("desktop/package.json", "utf8"));
             pkg.version = semver;
             fs.writeFileSync("desktop/package.json", JSON.stringify(pkg, null, 2) + "\n", "utf8");
+            if (fs.existsSync("src/constants/version.ts")) {
+              let vts = fs.readFileSync("src/constants/version.ts", "utf8");
+              vts = vts.replace(/export const APP_VERSION = '[^']*';/, `export const APP_VERSION = '${semver}';`);
+              fs.writeFileSync("src/constants/version.ts", vts, "utf8");
+            }
             fs.appendFileSync(process.env.GITHUB_ENV, `APP_TAG=v${semver}\nAPP_SEMVER=${semver}\n`);
           }
           EOF
+
+      - name: Install web dependencies and build dist
+        run: |
+          npm install
+          npm run build
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install
 
       - name: Ensure Windows icon.ico exists
         shell: bash
