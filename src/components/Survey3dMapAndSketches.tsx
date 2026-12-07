@@ -116,6 +116,19 @@ export function Survey3dMapAndSketches({
 
   const sketchInputRef = useRef<HTMLInputElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const suppressNextClickRef = useRef<boolean>(false);
+  const pinchRef = useRef<{
+    startDist: number;
+    startZoom: number;
+    baseScale: number;
+    startMidWorldE: number;
+    startMidWorldN: number;
+  } | null>(null);
+  const sketchPinchRef = useRef<{
+    startDist: number;
+    startZoomPct: number;
+  } | null>(null);
   const dragRef = useRef<{
     pointerId: number;
     startClientX: number;
@@ -709,23 +722,107 @@ export function Survey3dMapAndSketches({
                   className="w-full h-auto block select-none bg-white cursor-grab active:cursor-grabbing touch-none"
                   role="img"
                   aria-label="3D Surveys Prism and Setup Plan"
+                  onClickCapture={(e) => {
+                    if (suppressNextClickRef.current) {
+                      e.stopPropagation();
+                      suppressNextClickRef.current = false;
+                    }
+                  }}
                   onPointerDown={(e) => {
                     if (e.button !== 0 && e.pointerType === 'mouse') return;
-                    dragRef.current = {
-                      pointerId: e.pointerId,
-                      startClientX: e.clientX,
-                      startClientY: e.clientY,
-                      startCenterE: mapProjection.centerE,
-                      startCenterN: mapProjection.centerN,
-                      moved: false,
-                    };
+                    activePointersRef.current.set(e.pointerId, {
+                      x: e.clientX,
+                      y: e.clientY,
+                    });
                     try {
                       e.currentTarget.setPointerCapture(e.pointerId);
                     } catch {
                       // ignore if unsupported
                     }
+
+                    if (activePointersRef.current.size === 1) {
+                      pinchRef.current = null;
+                      dragRef.current = {
+                        pointerId: e.pointerId,
+                        startClientX: e.clientX,
+                        startClientY: e.clientY,
+                        startCenterE: mapProjection.centerE,
+                        startCenterN: mapProjection.centerN,
+                        moved: false,
+                      };
+                    } else if (activePointersRef.current.size >= 2) {
+                      dragRef.current = null;
+                      suppressNextClickRef.current = true;
+                      const pts = Array.from(activePointersRef.current.values());
+                      const p1 = pts[0];
+                      const p2 = pts[1];
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      if (rect.width > 0 && rect.height > 0) {
+                        const midClientX = (p1.x + p2.x) / 2;
+                        const midClientY = (p1.y + p2.y) / 2;
+                        const svgMidX = (midClientX - rect.left) * (svgW / rect.width);
+                        const svgMidY = (midClientY - rect.top) * (svgH / rect.height);
+                        const startMidWorldE =
+                          mapProjection.worldMinE +
+                          (svgMidX - pad.left) / mapProjection.scale;
+                        const startMidWorldN =
+                          mapProjection.worldMaxN -
+                          (svgMidY - pad.top) / mapProjection.scale;
+                        pinchRef.current = {
+                          startDist: Math.max(8, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+                          startZoom: mapZoomFactor,
+                          baseScale: mapProjection.baseScale,
+                          startMidWorldE,
+                          startMidWorldN,
+                        };
+                      }
+                    }
                   }}
                   onPointerMove={(e) => {
+                    if (activePointersRef.current.has(e.pointerId)) {
+                      activePointersRef.current.set(e.pointerId, {
+                        x: e.clientX,
+                        y: e.clientY,
+                      });
+                    }
+
+                    if (activePointersRef.current.size >= 2 && pinchRef.current) {
+                      const pts = Array.from(activePointersRef.current.values());
+                      const p1 = pts[0];
+                      const p2 = pts[1];
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      if (rect.width <= 0 || rect.height <= 0) return;
+
+                      const curDist = Math.max(8, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+                      const nextZoom = Math.min(
+                        8,
+                        Math.max(
+                          0.25,
+                          pinchRef.current.startZoom * (curDist / pinchRef.current.startDist)
+                        )
+                      );
+                      const nextScale = pinchRef.current.baseScale * nextZoom;
+
+                      const midClientX = (p1.x + p2.x) / 2;
+                      const midClientY = (p1.y + p2.y) / 2;
+                      const svgMidX = (midClientX - rect.left) * (svgW / rect.width);
+                      const svgMidY = (midClientY - rect.top) * (svgH / rect.height);
+                      const offsetFromCenterSvgX = svgMidX - (pad.left + innerW / 2);
+                      const offsetFromCenterSvgY = svgMidY - (pad.top + innerH / 2);
+
+                      setMapZoomFactor(roundPrecision(nextZoom, 3));
+                      setCustomCenter({
+                        e:
+                          pinchRef.current.startMidWorldE -
+                          offsetFromCenterSvgX / nextScale,
+                        n:
+                          pinchRef.current.startMidWorldN +
+                          offsetFromCenterSvgY / nextScale,
+                      });
+                      suppressNextClickRef.current = true;
+                      return;
+                    }
+
                     const drag = dragRef.current;
                     if (!drag || drag.pointerId !== e.pointerId) return;
                     const rect = e.currentTarget.getBoundingClientRect();
@@ -734,6 +831,7 @@ export function Survey3dMapAndSketches({
                     const dyPx = e.clientY - drag.startClientY;
                     if (!drag.moved && Math.hypot(dxPx, dyPx) < 5) return;
                     drag.moved = true;
+                    suppressNextClickRef.current = true;
                     const svgDx = dxPx * (svgW / rect.width);
                     const svgDy = dyPx * (svgH / rect.height);
                     setCustomCenter({
@@ -742,18 +840,40 @@ export function Survey3dMapAndSketches({
                     });
                   }}
                   onPointerUp={(e) => {
-                    const drag = dragRef.current;
-                    if (drag && drag.pointerId === e.pointerId) {
+                    activePointersRef.current.delete(e.pointerId);
+                    try {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    } catch {
+                      // ignore
+                    }
+
+                    if (activePointersRef.current.size < 2) {
+                      pinchRef.current = null;
+                    }
+                    if (activePointersRef.current.size === 1) {
+                      const [remId, remPos] = Array.from(
+                        activePointersRef.current.entries()
+                      )[0];
+                      dragRef.current = {
+                        pointerId: remId,
+                        startClientX: remPos.x,
+                        startClientY: remPos.y,
+                        startCenterE: mapProjection.centerE,
+                        startCenterN: mapProjection.centerN,
+                        moved: true,
+                      };
+                    } else {
                       dragRef.current = null;
-                      try {
-                        e.currentTarget.releasePointerCapture(e.pointerId);
-                      } catch {
-                        // ignore
-                      }
+                      window.setTimeout(() => {
+                        suppressNextClickRef.current = false;
+                      }, 0);
                     }
                   }}
-                  onPointerCancel={() => {
+                  onPointerCancel={(e) => {
+                    activePointersRef.current.delete(e.pointerId);
+                    pinchRef.current = null;
                     dragRef.current = null;
+                    suppressNextClickRef.current = false;
                   }}
                 >
                   <defs>
@@ -1526,8 +1646,42 @@ export function Survey3dMapAndSketches({
                     </a>
                   </div>
                   <div
-                    className="overflow-auto p-3 flex justify-center bg-slate-100/70 max-h-[620px]"
+                    className="overflow-auto p-3 flex justify-center bg-slate-100/70 max-h-[620px] touch-pan-x touch-pan-y"
                     data-no-swipe="true"
+                    onTouchStart={(e) => {
+                      if (e.touches.length === 2) {
+                        const dx = e.touches[0].clientX - e.touches[1].clientX;
+                        const dy = e.touches[0].clientY - e.touches[1].clientY;
+                        sketchPinchRef.current = {
+                          startDist: Math.max(8, Math.hypot(dx, dy)),
+                          startZoomPct: sketchZoomPct,
+                        };
+                      }
+                    }}
+                    onTouchMove={(e) => {
+                      if (e.touches.length === 2 && sketchPinchRef.current) {
+                        const dx = e.touches[0].clientX - e.touches[1].clientX;
+                        const dy = e.touches[0].clientY - e.touches[1].clientY;
+                        const dist = Math.max(8, Math.hypot(dx, dy));
+                        const nextPct = Math.round(
+                          Math.min(
+                            350,
+                            Math.max(
+                              50,
+                              sketchPinchRef.current.startZoomPct *
+                                (dist / sketchPinchRef.current.startDist)
+                            )
+                          )
+                        );
+                        setSketchZoomPct(nextPct);
+                      }
+                    }}
+                    onTouchEnd={() => {
+                      sketchPinchRef.current = null;
+                    }}
+                    onTouchCancel={() => {
+                      sketchPinchRef.current = null;
+                    }}
                   >
                     <img
                       src={activeSketch.dataUrl}

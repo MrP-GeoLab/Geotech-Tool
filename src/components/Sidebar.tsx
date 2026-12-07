@@ -824,7 +824,6 @@ export function Sidebar({
                 type="button"
                 onClick={() => {
                   onSelectSection('vwp');
-                  closeOnMobile();
                 }}
                 className={`flex min-h-[48px] w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left text-sm font-semibold transition-colors ${
                   activeSection === 'vwp'
@@ -877,7 +876,6 @@ export function Sidebar({
                 type="button"
                 onClick={() => {
                   onSelectSection('installation');
-                  closeOnMobile();
                 }}
                 className={`flex min-h-[48px] w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left text-sm font-semibold transition-colors ${
                   activeSection === 'installation'
@@ -930,7 +928,6 @@ export function Sidebar({
                 type="button"
                 onClick={() => {
                   onSelectSection('readings');
-                  closeOnMobile();
                 }}
                 className={`flex min-h-[48px] w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left text-sm font-semibold transition-colors ${
                   activeSection === 'readings'
@@ -1012,7 +1009,6 @@ export function Sidebar({
                 type="button"
                 onClick={() => {
                   onSelectSection('crack_meters');
-                  closeOnMobile();
                 }}
                 className={`flex min-h-[48px] w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left text-sm font-semibold transition-colors ${
                   activeSection === 'crack_meters'
@@ -1058,7 +1054,6 @@ export function Sidebar({
                 type="button"
                 onClick={() => {
                   onSelectSection('manual_monitoring');
-                  closeOnMobile();
                 }}
                 className={`flex min-h-[48px] w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left text-sm font-semibold transition-colors ${
                   activeSection === 'manual_monitoring'

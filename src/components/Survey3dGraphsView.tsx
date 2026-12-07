@@ -193,6 +193,7 @@ interface AxisChartCardProps {
   showTriggers: boolean;
   triggers: LevellingTriggerLevel[];
   zoomPct: number;
+  onPinchZoomPct?: (next: number) => void;
   onNotify?: (message: string) => void;
 }
 
@@ -208,9 +209,11 @@ function AxisChartCard({
   showTriggers,
   triggers,
   zoomPct,
+  onPinchZoomPct,
   onNotify,
 }: AxisChartCardProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const pinchRef = useRef<{ startDist: number; startZoomPct: number } | null>(null);
   const [hovered, setHovered] = useState<{
     pointId: string;
     surveyIdx: number;
@@ -375,7 +378,43 @@ function AxisChartCard({
             : 'All prism points are hidden. Enable at least one Set or Point above.'}
         </div>
       ) : (
-        <div className="overflow-x-auto bg-white" data-no-swipe="true">
+        <div
+          className="overflow-x-auto bg-white touch-pan-x touch-pan-y"
+          data-no-swipe="true"
+          onTouchStart={(e) => {
+            if (e.touches.length === 2 && onPinchZoomPct) {
+              const dx = e.touches[0].clientX - e.touches[1].clientX;
+              const dy = e.touches[0].clientY - e.touches[1].clientY;
+              pinchRef.current = {
+                startDist: Math.max(8, Math.hypot(dx, dy)),
+                startZoomPct: zoomPct,
+              };
+            }
+          }}
+          onTouchMove={(e) => {
+            if (e.touches.length === 2 && pinchRef.current && onPinchZoomPct) {
+              const dx = e.touches[0].clientX - e.touches[1].clientX;
+              const dy = e.touches[0].clientY - e.touches[1].clientY;
+              const dist = Math.max(8, Math.hypot(dx, dy));
+              const nextPct = Math.round(
+                Math.min(
+                  250,
+                  Math.max(
+                    100,
+                    pinchRef.current.startZoomPct * (dist / pinchRef.current.startDist)
+                  )
+                )
+              );
+              onPinchZoomPct(nextPct);
+            }
+          }}
+          onTouchEnd={() => {
+            pinchRef.current = null;
+          }}
+          onTouchCancel={() => {
+            pinchRef.current = null;
+          }}
+        >
           <div
             style={{ width: `${zoomPct}%`, minWidth: '100%' }}
             className="transition-[width] duration-150"
@@ -1166,6 +1205,7 @@ export function Survey3dGraphsView({
             showTriggers={showTriggers}
             triggers={survey3d.triggers}
             zoomPct={zoomPct}
+            onPinchZoomPct={setZoomPct}
             onNotify={onNotify}
           />
         ))}
