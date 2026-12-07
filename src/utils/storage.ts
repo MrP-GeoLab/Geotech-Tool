@@ -37,6 +37,15 @@ function normalizeProjects(projects: Project[]): Project[] {
             : [],
         }
       : undefined,
+    survey3dData: p.survey3dData
+      ? {
+          ...p.survey3dData,
+          setups: Array.isArray(p.survey3dData.setups) ? p.survey3dData.setups : [],
+          points: Array.isArray(p.survey3dData.points) ? p.survey3dData.points : [],
+          surveys: Array.isArray(p.survey3dData.surveys) ? p.survey3dData.surveys : [],
+          sketches: Array.isArray(p.survey3dData.sketches) ? p.survey3dData.sketches : [],
+        }
+      : undefined,
     boreholes: (p.boreholes || []).map((bh) => ({
       ...bh,
       readings: (bh.readings || []).map(normalizeReading),
@@ -691,6 +700,43 @@ export function mergeDatabases(
             }
           }
           curLev.referenceLines = curLines;
+        }
+      }
+    }
+
+    if (incProj.survey3dData) {
+      if (!existingProj.survey3dData) {
+        existingProj.survey3dData = structuredClone(incProj.survey3dData);
+      } else {
+        const cur3d = existingProj.survey3dData;
+        const inc3d = incProj.survey3dData;
+        const existingSetupIds = new Set(cur3d.setups.map((s) => s.id));
+        for (const st of inc3d.setups) {
+          if (!existingSetupIds.has(st.id)) {
+            cur3d.setups.push(structuredClone(st));
+            existingSetupIds.add(st.id);
+          }
+        }
+        const existingPtIds = new Set(
+          cur3d.points.map((pt) => pt.pointId.trim().toLowerCase())
+        );
+        for (const pt of inc3d.points) {
+          if (!existingPtIds.has(pt.pointId.trim().toLowerCase())) {
+            cur3d.points.push(structuredClone(pt));
+            existingPtIds.add(pt.pointId.trim().toLowerCase());
+          }
+        }
+        const existingEpIds = new Set(cur3d.surveys.map((s) => s.id));
+        for (const ep of inc3d.surveys) {
+          if (!existingEpIds.has(ep.id)) {
+            cur3d.surveys.push(structuredClone(ep));
+          }
+        }
+        const existingSkIds = new Set(cur3d.sketches.map((sk) => sk.id));
+        for (const sk of inc3d.sketches) {
+          if (!existingSkIds.has(sk.id)) {
+            cur3d.sketches.push(structuredClone(sk));
+          }
         }
       }
     }

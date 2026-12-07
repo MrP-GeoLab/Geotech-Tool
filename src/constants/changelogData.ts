@@ -10,12 +10,30 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    revision: 22,
+    version: '1.22',
+    date: '2026-12-07',
+    title: 'Manual Monitoring 3D Surveys & Live Field Levelling Survey Run',
+    added: [
+      'Manual Monitoring -> 3D Surveys Section: complete 3D prism & Total Station monitoring module stored per project alongside Levelling, including an interactive 2-setup / 9-prism example job and Move to Project (Merge or Replace) if created in the wrong project.',
+      'Point & Setup Coordinate Map + Multi-Sketch Switcher: upload and flip between multiple previous survey sketches (PNG, JPG, WebP, SVG, or Page-1 PDF, no alignment required), or view the true Easting/Northing coordinate plan with toggles for Point IDs, Setup IDs, and Sight Lines plus 1-tap Setup-to-Prism assignment.',
+      '3-Axis Displacement Graphs (E, N & Elevation): inspect Easting (E), Northing (N), and Elevation (Z) movement across survey epochs (Δ Base mm, Δ Prev mm, or Coordinate m) with Set, Point, and Survey Set toggles, trigger lines, zoom, and PNG export.',
+      'Prefix-to-Dot Field Quality Check & Total Station Entry: pre-fills every coordinate cell up to the decimal dot (e.g. "532402.") so surveyors only type the last 3–4 digits (with full editing, ±1 m rollover helper, wrong-point detection, and instant ΔE / ΔN / ΔElev vs Base and Previous in mm).',
+      '3D Surveys Excel Import/Export & PDF Report: import prism points (including Setup columns) and multi-date/wide survey sets from Excel, export either Recent Survey or All Surveys to Excel, and generate PDF reports with map snapshot, E/N/Elevation graphs, and Base/Survey dates at column tops.',
+      'Live Field Survey Run Mode (Manual Monitoring -> Levelling): enter level readings point-by-point while walking the survey run, launched directly from the 3D Site & Ground toolbar or Survey Epochs list (including a "Continue" action on saved runs), with instant Δ vs Baseline & Δ vs Previous feedback and wrong-point matching.',
+    ],
+    changed: [
+      'Replaced the old static manual levelling survey form with the interactive Field Survey Run card and mobile/tablet Run Checklist.',
+      'Updated app version to 1.22 (Revision 22) and Windows/Android installer version to 1.22.0.',
+    ],
+  },
+  {
     revision: 21,
     version: '1.21',
     date: '2026-12-06',
     title: 'Levelling Project Tools, High-Contrast Maps, Tab Settings & Android GitHub Updates',
     added: [
-      'Workspace Tree Tab Settings: added a gear button next to the top Menu button (and a "Tabs" control inside Workspace Mode) so engineers can toggle unneeded modules on or off without removing any saved data.',
+      'Workspace Tree Tab Settings: added a "Show / Hide Tabs" button inside the Menu drawer (under Workspace Mode) so engineers can toggle unneeded modules on or off without removing any saved data.',
       'Android GitHub App Updates: added automatic startup checks and a top-bar "Updates" dialog in the Capacitor Android app to check GitHub Releases, configure the repository, and download new .apk builds directly — paired with a new GitHub Actions Android APK workflow (.github/workflows/build-android.yml).',
       'Move Levelling Data to Another Project: added a "Move to Project" control in the Levelling Project Bar (with Merge or Replace options if the target project already contains points) while keeping MagEx, VWP, and Shift Report records untouched.',
       'Direct Levelling Project Bar & Site Reference Lines: create new projects, switch between saved levelling projects, clear levelling data without affecting MagEx/VWP boreholes, remove unused projects, and draw site reference lines (retaining walls, tunnel axes) plus connected set polylines directly on the sketch.',
@@ -28,6 +46,7 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     changed: [
       'Renamed "Manual Readings" to "MagEx Readings" across the header, sidebar tree, MagEx installation notes, and graph PDF exports to keep MagEx borehole readings clearly distinct from Manual Monitoring -> Levelling.',
       'Default Levelling Viewport Orientation: opening or loading a levelling site now defaults to Top Plan view (with 3D Iso, Front, Side, and mouse orbit still available anytime).',
+      'Phone & Tablet Levelling Layout: placed the 3D Site & Ground header bar above the map and the collapsible View & Layer Controls bar cleanly below the map so controls never overlap the 3D site sketch, and updated Levelling tabs and buttons to wrap cleanly across phone and tablet screens.',
       'High-Visibility 3D Map Rendering: replaced lit tone-mapped background shading with crisp unlit rendering, removed the grey datum haze plate over uploaded maps, and scaled WebGL camera clipping and scene fog to wide coordinate extents.',
       'Filtered PDF Reports to Visible Graph Sets & Points: the Levelling PDF Report now exports strictly the Sets, individual Points, and Survey Epochs currently toggled on in the Displacement Graphs and 3D view.',
       'Updated app version to 1.21 (Revision 21) and Windows desktop installer version to 1.21.0.',

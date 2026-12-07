@@ -144,6 +144,7 @@ jobs:
             "release-android/Geotechnical-Installation-Tool-${APP_TAG}.apk" \
             "release-android/android-latest.json" \
             --clobber
+          gh release edit "${APP_TAG}" --draft=false --latest || true
 
       - name: Upload APK Workflow Artifact (manual dispatch)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}

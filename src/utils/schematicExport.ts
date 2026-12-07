@@ -9,6 +9,7 @@ import {
   TellTaleCrackMeter,
   TellTaleReading,
   LevellingProjectData,
+  ProjectSurvey3dData,
 } from '../types/extensometer';
 import {
   formatDateTimeShort,
@@ -23,6 +24,12 @@ import {
   getPointLevelFromSurvey,
   sortSurveysChronologically,
 } from './levellingUtils';
+import {
+  computeSurvey3dDisplacements,
+  getEffectiveBaselineSurvey3d,
+  getPointCoordFromEpoch,
+  sortSurvey3dEpochsChronologically,
+} from './survey3dUtils';
 import { ExportResult, saveOrShareFile } from './fileExport';
 
 /**
@@ -4499,6 +4506,803 @@ export async function exportLevellingReportPdf(params: {
     return {
       ok: false,
       message: err instanceof Error ? err.message : 'Levelling Report PDF export failed.',
+    };
+  }
+}
+
+export type Survey3dGraphAxis = 'easting' | 'northing' | 'elevation';
+
+function renderSurvey3dDisplacementGraphDataUrl(
+  survey3d: ProjectSurvey3dData,
+  axis: Survey3dGraphAxis,
+  mode: 'delta_base' | 'delta_prev' = 'delta_base',
+  hiddenPointIds?: Set<string>,
+  hiddenSurveyIds?: Set<string>
+): string | null {
+  if (typeof document === 'undefined') return null;
+  const allSurveys = sortSurvey3dEpochsChronologically(survey3d.surveys);
+  const sortedSurveys = hiddenSurveyIds
+    ? allSurveys.filter((s) => !hiddenSurveyIds.has(s.id))
+    : allSurveys;
+  if (sortedSurveys.length === 0 || survey3d.points.length === 0) return null;
+
+  const plottedPoints = survey3d.points.filter((p) => !hiddenPointIds?.has(p.id));
+  if (plottedPoints.length === 0) return null;
+  const baselineSurvey = getEffectiveBaselineSurvey3d(survey3d);
+
+  const getAxisVal = (
+    c: { easting: number; northing: number; elevation: number } | null,
+    pt: ProjectSurvey3dData['points'][number],
+    usePtFallback: boolean
+  ): number | null => {
+    if (c) return c[axis];
+    if (!usePtFallback) return null;
+    if (axis === 'easting') return pt.baseEasting;
+    if (axis === 'northing') return pt.baseNorthing;
+    return pt.baseElevation;
+  };
+
+  const series = plottedPoints.map((pt, idx) => {
+    const color = LEVELLING_CHART_COLORS[idx % LEVELLING_CHART_COLORS.length];
+    const shape = LEVELLING_CHART_SHAPES[idx % LEVELLING_CHART_SHAPES.length];
+    const values = sortedSurveys.map((survey, sIdx) => {
+      const curVal = getAxisVal(getPointCoordFromEpoch(survey, pt), pt, false);
+      if (mode === 'delta_base') {
+        const baseVal = getAxisVal(getPointCoordFromEpoch(baselineSurvey, pt), pt, true);
+        return curVal !== null && baseVal !== null
+          ? roundPrecision((curVal - baseVal) * 1000, 2)
+          : null;
+      }
+      const prevSurvey = sIdx > 0 ? sortedSurveys[sIdx - 1] : null;
+      const prevVal = getAxisVal(getPointCoordFromEpoch(prevSurvey, pt), pt, false);
+      return curVal !== null && prevVal !== null
+        ? roundPrecision((curVal - prevVal) * 1000, 2)
+        : null;
+    });
+    return { point: pt, color, shape, values };
+  });
+
+  const allVals: number[] = [];
+  for (const s of series) {
+    for (const v of s.values) {
+      if (v !== null && Number.isFinite(v)) allVals.push(v);
+    }
+  }
+  if (allVals.length === 0) return null;
+
+  const nonZeroTriggers = [...survey3d.triggers]
+    .filter((t) => t.thresholdMm > 0)
+    .sort((a, b) => a.thresholdMm - b.thresholdMm);
+
+  const hasPositive = allVals.some((v) => v > 0.5);
+  for (const t of nonZeroTriggers) {
+    allVals.push(-t.thresholdMm);
+    if (hasPositive) allVals.push(t.thresholdMm);
+  }
+  allVals.push(0);
+
+  let yMin = Math.min(...allVals);
+  let yMax = Math.max(...allVals);
+  const rawSpan = Math.max(2, yMax - yMin);
+  yMin -= rawSpan * 0.12;
+  yMax += rawSpan * 0.12;
+
+  const legendCols = Math.min(6, Math.max(3, Math.ceil(series.length / 4)));
+  const legendRows = Math.ceil(series.length / legendCols);
+  const legendH = Math.max(46, legendRows * 28 + 26);
+
+  const width = 1520;
+  const plotAreaHeight = 420;
+  const height = 74 + plotAreaHeight + 68 + legendH;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+
+  const margin = { top: 68, right: 150, bottom: 72 + legendH, left: 96 };
+  const plotW = width - margin.left - margin.right;
+  const plotH = plotAreaHeight;
+
+  const axisLabel =
+    axis === 'easting'
+      ? 'Easting (dE)'
+      : axis === 'northing'
+      ? 'Northing (dN)'
+      : 'Elevation (dZ)';
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = '700 22px "Segoe UI", Arial, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    `${axisLabel} — ${
+      mode === 'delta_base' ? 'Displacement vs Baseline (mm)' : 'Displacement vs Previous (mm)'
+    }`,
+    margin.left,
+    26
+  );
+
+  ctx.fillStyle = '#64748b';
+  ctx.font = '500 15px "Segoe UI", Arial, sans-serif';
+  ctx.fillText(
+    `${series.length} point${series.length === 1 ? '' : 's'} across ${sortedSurveys.length} survey epoch${
+      sortedSurveys.length === 1 ? '' : 's'
+    }`,
+    margin.left,
+    48
+  );
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(margin.left, margin.top, plotW, plotH);
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(margin.left, margin.top, plotW, plotH);
+
+  const yToPx = (val: number) =>
+    margin.top + ((yMax - val) / Math.max(1e-9, yMax - yMin)) * plotH;
+
+  const xPositions = sortedSurveys.map((_, idx) =>
+    sortedSurveys.length <= 1
+      ? margin.left + plotW * 0.5
+      : margin.left + (idx / (sortedSurveys.length - 1)) * plotW
+  );
+
+  const yTickCount = 6;
+  const yStep = (yMax - yMin) / yTickCount;
+  ctx.font = '500 15px Consolas, monospace';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i <= yTickCount; i++) {
+    const val = yMin + yStep * i;
+    const py = yToPx(val);
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(margin.left, py);
+    ctx.lineTo(margin.left + plotW, py);
+    ctx.stroke();
+
+    ctx.fillStyle = '#475569';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${val >= 0 ? '+' : ''}${val.toFixed(1)}`, margin.left - 12, py);
+  }
+
+  ctx.save();
+  ctx.translate(28, margin.top + plotH / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillStyle = '#334155';
+  ctx.font = '700 16px "Segoe UI", Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`${axisLabel} (mm)`, 0, 0);
+  ctx.restore();
+
+  if (yMin <= 0 && yMax >= 0) {
+    const py0 = yToPx(0);
+    ctx.save();
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([7, 5]);
+    ctx.beginPath();
+    ctx.moveTo(margin.left, py0);
+    ctx.lineTo(margin.left + plotW, py0);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  for (const trig of nonZeroTriggers) {
+    const drawTrigLine = (valMm: number, labelTxt: string) => {
+      if (valMm < yMin || valMm > yMax) return;
+      const py = yToPx(valMm);
+      ctx.save();
+      ctx.strokeStyle = trig.color;
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.moveTo(margin.left, py);
+      ctx.lineTo(margin.left + plotW, py);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = trig.color;
+      ctx.font = '700 13px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(labelTxt, margin.left + plotW + 10, py);
+    };
+    drawTrigLine(-trig.thresholdMm, `${trig.label} (-${trig.thresholdMm}mm)`);
+    if (hasPositive) {
+      drawTrigLine(trig.thresholdMm, `${trig.label} (+${trig.thresholdMm}mm)`);
+    }
+  }
+
+  const maxXLabels = 10;
+  const labelStep = Math.max(1, Math.ceil(sortedSurveys.length / maxXLabels));
+  sortedSurveys.forEach((sv, idx) => {
+    const px = xPositions[idx];
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(px, margin.top);
+    ctx.lineTo(px, margin.top + plotH);
+    ctx.stroke();
+
+    if (idx % labelStep === 0 || idx === sortedSurveys.length - 1) {
+      ctx.fillStyle = '#334155';
+      ctx.font = '600 13px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      const d = new Date(sv.timestamp);
+      const dateStr = Number.isNaN(d.getTime())
+        ? sv.timestamp.slice(0, 10)
+        : d.toLocaleDateString(undefined, {
+            year: '2-digit',
+            month: 'short',
+            day: 'numeric',
+          });
+      ctx.fillText(dateStr, px, margin.top + plotH + 10);
+      if (sv.label) {
+        ctx.fillStyle = '#64748b';
+        ctx.font = '500 11.5px "Segoe UI", Arial, sans-serif';
+        ctx.fillText(sv.label.slice(0, 16), px, margin.top + plotH + 28);
+      }
+    }
+  });
+
+  for (const s of series) {
+    ctx.save();
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = 2.6;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    let started = false;
+    s.values.forEach((v, idx) => {
+      if (v === null) {
+        started = false;
+        return;
+      }
+      const px = xPositions[idx];
+      const py = yToPx(v);
+      if (!started) {
+        ctx.moveTo(px, py);
+        started = true;
+      } else {
+        ctx.lineTo(px, py);
+      }
+    });
+    ctx.stroke();
+    ctx.restore();
+
+    s.values.forEach((v, idx) => {
+      if (v === null) return;
+      drawCanvasMarker(ctx, s.shape, xPositions[idx], yToPx(v), 5.5, s.color);
+    });
+  }
+
+  const legTop = margin.top + plotH + 54;
+  const colW = plotW / legendCols;
+  ctx.fillStyle = '#f8fafc';
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 1;
+  ctx.fillRect(margin.left, legTop, plotW, legendH - 8);
+  ctx.strokeRect(margin.left, legTop, plotW, legendH - 8);
+
+  series.forEach((s, idx) => {
+    const col = idx % legendCols;
+    const row = Math.floor(idx / legendCols);
+    const lx = margin.left + col * colW + 14;
+    const ly = legTop + 20 + row * 28;
+
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(lx + 24, ly);
+    ctx.stroke();
+    drawCanvasMarker(ctx, s.shape, lx + 12, ly, 4.5, s.color);
+
+    const lastVal = [...s.values].reverse().find((v) => v !== null) ?? null;
+    const lastTxt =
+      lastVal !== null
+        ? ` (${lastVal >= 0 ? '+' : ''}${lastVal.toFixed(1)}mm)`
+        : '';
+
+    ctx.fillStyle = '#0f172a';
+    ctx.font = '600 13px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${s.point.pointId}${lastTxt}`, lx + 30, ly);
+  });
+
+  return canvas.toDataURL('image/png');
+}
+
+export async function exportSurvey3dReportPdf(params: {
+  projectId: string;
+  projectName: string;
+  client?: string;
+  survey3d: ProjectSurvey3dData;
+  selectedSurveyId?: string;
+  mapSnapshotDataUrl?: string | null;
+  hiddenPointIds?: Set<string>;
+  hiddenSurveyIds?: Set<string>;
+}): Promise<ExportResult> {
+  try {
+    const {
+      projectId,
+      projectName,
+      client,
+      survey3d,
+      selectedSurveyId,
+      mapSnapshotDataUrl,
+      hiddenPointIds,
+      hiddenSurveyIds,
+    } = params;
+
+    const computed = computeSurvey3dDisplacements(survey3d, selectedSurveyId);
+    const { sortedSurveys, targetSurvey, baselineSurvey, previousSurvey, rows } = computed;
+
+    const visibleRows = hiddenPointIds
+      ? rows.filter((r) => !hiddenPointIds.has(r.point.id))
+      : rows;
+    const visibleSurveys = hiddenSurveyIds
+      ? sortedSurveys.filter((s) => !hiddenSurveyIds.has(s.id))
+      : sortedSurveys;
+
+    const hasDupDay = (() => {
+      const seen = new Set<string>();
+      for (const s of sortedSurveys) {
+        const d = new Date(s.timestamp);
+        if (Number.isNaN(d.getTime())) continue;
+        const k = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+        if (seen.has(k)) return true;
+        seen.add(k);
+      }
+      return false;
+    })();
+
+    const visibleSetNames = Array.from(
+      new Set(visibleRows.map((r) => r.point.setName || 'Prism Group'))
+    );
+    const baseDateShort = formatLevellingHeaderDate(baselineSurvey?.timestamp, hasDupDay);
+    const targetDateShort = formatLevellingHeaderDate(targetSurvey?.timestamp, hasDupDay);
+    const prevDateShort = previousSurvey
+      ? formatLevellingHeaderDate(previousSurvey.timestamp, hasDupDay)
+      : '-';
+
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const margin = 12;
+    const contentW = pageW - margin * 2;
+    const footerLimit = pageH - 14;
+    let y = 14;
+    let secNum = 1;
+
+    const addFooter = () => {
+      const total = doc.getNumberOfPages();
+      for (let p = 1; p <= total; p++) {
+        doc.setPage(p);
+        doc.setDrawColor(226, 232, 240);
+        doc.line(margin, pageH - 10, pageW - margin, pageH - 10);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(
+          toPdfSafeText(`Geotechnical Installation Tool | Manual Monitoring - 3D Surveys (${projectName})`),
+          margin,
+          pageH - 6
+        );
+        doc.text(`Page ${p} of ${total}`, pageW - margin, pageH - 6, { align: 'right' });
+      }
+    };
+
+    // Title Banner
+    doc.setFillColor(15, 23, 42);
+    doc.rect(margin, y, contentW, 18, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(255, 255, 255);
+    doc.text(toPdfSafeText('Manual Monitoring - 3D Surveys Deformation Report'), margin + 4, y + 7.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(203, 213, 225);
+    doc.text(
+      toPdfSafeText(`Project: ${projectName}${client ? ` (${client})` : ''}`),
+      margin + 4,
+      y + 13.5
+    );
+    y += 22;
+
+    // Metadata box
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.rect(margin, y, contentW, 21, 'FD');
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(51, 65, 85);
+    doc.text('Survey Epoch:', margin + 3, y + 5.5);
+    doc.text('Base Date:', margin + 3, y + 11.2);
+    doc.text('Included Sets:', margin + 3, y + 16.9);
+    doc.text('Visible Pts / Epochs:', margin + contentW * 0.56, y + 5.5);
+    doc.text('Setup Stations:', margin + contentW * 0.56, y + 11.2);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      toPdfSafeText(
+        targetSurvey
+          ? `${formatDateTimeShort(targetSurvey.timestamp)}${
+              targetSurvey.label ? ` (${targetSurvey.label})` : ''
+            }`
+          : 'Base Coordinates Only'
+      ),
+      margin + 27,
+      y + 5.5
+    );
+    doc.text(
+      toPdfSafeText(
+        baselineSurvey
+          ? `${formatDateTimeShort(baselineSurvey.timestamp)}${
+              baselineSurvey.label ? ` (${baselineSurvey.label})` : ''
+            }`
+          : 'Base Point Coordinates'
+      ),
+      margin + 27,
+      y + 11.2
+    );
+    doc.text(
+      toPdfSafeText(
+        visibleSetNames.length > 0
+          ? visibleSetNames.join(', ').slice(0, 88)
+          : 'None visible'
+      ),
+      margin + 27,
+      y + 16.9
+    );
+    doc.text(
+      `${visibleRows.length}/${survey3d.points.length} pts | ${visibleSurveys.length}/${sortedSurveys.length} surveys`,
+      margin + contentW * 0.56 + 31,
+      y + 5.5
+    );
+    doc.text(
+      toPdfSafeText(
+        survey3d.setups.length > 0
+          ? survey3d.setups.map((s) => s.name).join(', ').slice(0, 32)
+          : 'None configured'
+      ),
+      margin + contentW * 0.56 + 31,
+      y + 11.2
+    );
+    y += 25;
+
+    // Map / Sketch Snapshot
+    if (mapSnapshotDataUrl) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(15, 23, 42);
+      doc.text(`${secNum}. Prism Network & Setups Plan`, margin, y);
+      secNum += 1;
+      y += 3.5;
+
+      const nat = await getImageNaturalSize(mapSnapshotDataUrl);
+      const maxH = 85;
+      let drawW = contentW;
+      let drawH = nat ? drawW / (nat.width / Math.max(1, nat.height)) : 60;
+      if (drawH > maxH) {
+        drawH = maxH;
+        if (nat) drawW = drawH * (nat.width / Math.max(1, nat.height));
+      }
+      const dx = margin + (contentW - drawW) / 2;
+      doc.setDrawColor(203, 213, 225);
+      doc.rect(dx - 0.5, y - 0.5, drawW + 1, drawH + 1);
+      try {
+        doc.addImage(mapSnapshotDataUrl, 'PNG', dx, y, drawW, drawH);
+      } catch {
+        // ignore invalid snapshot
+      }
+      y += drawH + 7;
+    }
+
+    // 3 Direction Graphs (Easting, Northing, Elevation)
+    const graphSpecs: Array<{ axis: Survey3dGraphAxis; label: string }> = [
+      { axis: 'easting', label: 'Easting Movement dE (mm vs Base)' },
+      { axis: 'northing', label: 'Northing Movement dN (mm vs Base)' },
+      { axis: 'elevation', label: 'Elevation Movement dZ (mm vs Base)' },
+    ];
+    const renderedGraphs = graphSpecs
+      .map((g) => ({
+        ...g,
+        url: renderSurvey3dDisplacementGraphDataUrl(
+          survey3d,
+          g.axis,
+          'delta_base',
+          hiddenPointIds,
+          hiddenSurveyIds
+        ),
+      }))
+      .filter((g) => Boolean(g.url));
+
+    if (renderedGraphs.length > 0) {
+      const heading = `${secNum}. 3D Displacement Graphs (Easting, Northing & Elevation)`;
+      secNum += 1;
+      for (let idx = 0; idx < renderedGraphs.length; idx++) {
+        const g = renderedGraphs[idx];
+        if (!g.url) continue;
+        const nat = await getImageNaturalSize(g.url);
+        const maxH = 82;
+        let drawW = contentW;
+        let drawH = nat ? drawW / (nat.width / Math.max(1, nat.height)) : 65;
+        if (drawH > maxH) {
+          drawH = maxH;
+          if (nat) drawW = drawH * (nat.width / Math.max(1, nat.height));
+        }
+        const neededH = drawH + (idx === 0 ? 11 : 6);
+        if (y + neededH > footerLimit) {
+          doc.addPage('a4', 'portrait');
+          y = 14;
+        }
+        if (idx === 0) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.setTextColor(15, 23, 42);
+          doc.text(toPdfSafeText(heading), margin, y);
+          y += 4.5;
+        }
+        const dx = margin + (contentW - drawW) / 2;
+        doc.setDrawColor(203, 213, 225);
+        doc.rect(dx - 0.5, y - 0.5, drawW + 1, drawH + 1);
+        doc.addImage(g.url, 'PNG', dx, y, drawW, drawH);
+        y += drawH + 6;
+      }
+    }
+
+    // Active vs Base / Previous Displacements Table (with Dates at column tops)
+    if (y + 24 > footerLimit) {
+      doc.addPage('a4', 'portrait');
+      y = 14;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      toPdfSafeText(
+        `${secNum}. 3D Prism Displacements (${visibleRows.length} visible | Survey: ${targetDateShort})`
+      ),
+      margin,
+      y
+    );
+    secNum += 1;
+    y += 4;
+
+    if (visibleRows.length > 0) {
+      const cols = [
+        { label: 'Point ID', sub: '', w: 19, align: 'left' as const },
+        { label: 'Set', sub: '', w: 22, align: 'left' as const },
+        { label: 'dE Base', sub: `vs ${baseDateShort}`, w: 21, align: 'right' as const },
+        { label: 'dN Base', sub: `vs ${baseDateShort}`, w: 21, align: 'right' as const },
+        { label: 'dZ Base', sub: `vs ${baseDateShort}`, w: 21, align: 'right' as const },
+        { label: 'dE Prev', sub: previousSurvey ? `vs ${prevDateShort}` : '-', w: 19, align: 'right' as const },
+        { label: 'dN Prev', sub: previousSurvey ? `vs ${prevDateShort}` : '-', w: 19, align: 'right' as const },
+        { label: 'dZ Prev', sub: previousSurvey ? `vs ${prevDateShort}` : '-', w: 19, align: 'right' as const },
+        { label: 'Status', sub: '', w: contentW - 161, align: 'left' as const },
+      ];
+
+      const drawHeader = () => {
+        doc.setFillColor(226, 232, 240);
+        doc.rect(margin, y, contentW, 9.6, 'F');
+        let cx = margin;
+        for (const c of cols) {
+          const px = c.align === 'right' ? cx + c.w - 1.2 : cx + 1.2;
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(6.9);
+          doc.setTextColor(30, 41, 59);
+          doc.text(toPdfSafeText(c.label), px, y + (c.sub ? 4.0 : 5.8), {
+            align: c.align,
+          });
+          if (c.sub) {
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(5.9);
+            doc.setTextColor(71, 85, 105);
+            doc.text(toPdfSafeText(c.sub.slice(0, 14)), px, y + 7.9, {
+              align: c.align,
+            });
+          }
+          cx += c.w;
+        }
+        y += 9.9;
+      };
+
+      drawHeader();
+      const fmtMm = (v: number | null) =>
+        v !== null && Number.isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(1)}` : '-';
+
+      visibleRows.forEach((r, idx) => {
+        if (y + 6.5 > footerLimit) {
+          doc.addPage('a4', 'portrait');
+          y = 14;
+          drawHeader();
+        }
+        if (idx % 2 === 1) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(margin, y - 0.3, contentW, 5.8, 'F');
+        }
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.1);
+        doc.setTextColor(15, 23, 42);
+        const vals = [
+          toPdfSafeText(r.point.pointId.slice(0, 11)),
+          toPdfSafeText((r.point.setName || '').slice(0, 14)),
+          fmtMm(r.deltaBaseEastingMm),
+          fmtMm(r.deltaBaseNorthingMm),
+          fmtMm(r.deltaBaseElevMm),
+          fmtMm(r.deltaPrevEastingMm),
+          fmtMm(r.deltaPrevNorthingMm),
+          fmtMm(r.deltaPrevElevMm),
+          toPdfSafeText(r.triggerLabel),
+        ];
+        let cx = margin;
+        cols.forEach((c, cIdx) => {
+          const px = c.align === 'right' ? cx + c.w - 1.2 : cx + 1.2;
+          doc.text(vals[cIdx], px, y + 3.8, { align: c.align });
+          cx += c.w;
+        });
+        y += 5.8;
+      });
+      y += 6;
+    }
+
+    // Chronological Survey Dates Matrix per Axis (Easting, Northing, Elevation) with dates at column tops
+    if (visibleRows.length > 0 && visibleSurveys.length > 0) {
+      const surveyChunks: typeof visibleSurveys[] = [];
+      const maxColsPerChunk = 6;
+      for (let i = 0; i < visibleSurveys.length; i += maxColsPerChunk) {
+        surveyChunks.push(visibleSurveys.slice(i, i + maxColsPerChunk));
+      }
+
+      const axes: Array<{ key: Survey3dGraphAxis; title: string }> = [
+        { key: 'easting', title: 'Easting History (dE mm vs Base)' },
+        { key: 'northing', title: 'Northing History (dN mm vs Base)' },
+        { key: 'elevation', title: 'Elevation History (dZ mm vs Base)' },
+      ];
+
+      for (const ax of axes) {
+        if (y + 24 > footerLimit) {
+          doc.addPage('a4', 'portrait');
+          y = 14;
+        }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(toPdfSafeText(`${secNum}. Survey Dates & ${ax.title}`), margin, y);
+        secNum += 1;
+        y += 4;
+
+        for (const chunk of surveyChunks) {
+          if (y + 20 > footerLimit) {
+            doc.addPage('a4', 'portrait');
+            y = 14;
+          }
+          const fixedW = 54; // Point ID (20) + Set (34)
+          const dynColW = (contentW - fixedW) / Math.max(1, chunk.length);
+          const hCols = [
+            { label: 'Point ID', sub: '', w: 20, align: 'left' as const },
+            { label: 'Set', sub: '', w: 34, align: 'left' as const },
+            ...chunk.map((sv) => ({
+              label: formatLevellingHeaderDate(sv.timestamp, hasDupDay),
+              sub:
+                baselineSurvey?.id === sv.id
+                  ? 'Baseline'
+                  : sv.label
+                  ? sv.label.slice(0, 12)
+                  : 'mm',
+              w: dynColW,
+              align: 'right' as const,
+            })),
+          ];
+
+          const drawAxHeader = () => {
+            doc.setFillColor(226, 232, 240);
+            doc.rect(margin, y, contentW, 9.6, 'F');
+            let cx = margin;
+            for (const c of hCols) {
+              const px = c.align === 'right' ? cx + c.w - 1.2 : cx + 1.2;
+              doc.setFont('helvetica', 'bold');
+              doc.setFontSize(6.8);
+              doc.setTextColor(30, 41, 59);
+              doc.text(toPdfSafeText(c.label), px, y + (c.sub ? 4.0 : 5.8), {
+                align: c.align,
+              });
+              if (c.sub) {
+                doc.setFont('helvetica', 'normal');
+                doc.setFontSize(5.9);
+                doc.setTextColor(71, 85, 105);
+                doc.text(toPdfSafeText(c.sub), px, y + 7.9, { align: c.align });
+              }
+              cx += c.w;
+            }
+            y += 9.9;
+          };
+
+          drawAxHeader();
+
+          visibleRows.forEach((r, idx) => {
+            if (y + 6.0 > footerLimit) {
+              doc.addPage('a4', 'portrait');
+              y = 14;
+              drawAxHeader();
+            }
+            if (idx % 2 === 1) {
+              doc.setFillColor(248, 250, 252);
+              doc.rect(margin, y - 0.3, contentW, 5.5, 'F');
+            }
+            const baseCoord = getPointCoordFromEpoch(baselineSurvey, r.point);
+            const baseVal =
+              baseCoord?.[ax.key] ??
+              (ax.key === 'easting'
+                ? r.point.baseEasting
+                : ax.key === 'northing'
+                ? r.point.baseNorthing
+                : r.point.baseElevation);
+
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(7.0);
+            doc.setTextColor(15, 23, 42);
+            let cx = margin;
+            doc.text(toPdfSafeText(r.point.pointId.slice(0, 12)), cx + 1.2, y + 3.6);
+            cx += 20;
+            doc.text(
+              toPdfSafeText((r.point.setName || '').slice(0, 22)),
+              cx + 1.2,
+              y + 3.6
+            );
+            cx += 34;
+
+            for (const sv of chunk) {
+              const coord = getPointCoordFromEpoch(sv, r.point);
+              const val = coord?.[ax.key] ?? null;
+              let txt = '-';
+              if (val !== null && baseVal !== null) {
+                const mm = roundPrecision((val - baseVal) * 1000, 1);
+                txt = `${mm >= 0 ? '+' : ''}${mm.toFixed(1)}`;
+              }
+              doc.text(txt, cx + dynColW - 1.2, y + 3.6, { align: 'right' });
+              cx += dynColW;
+            }
+            y += 5.5;
+          });
+          y += 4;
+        }
+      }
+    }
+
+    addFooter();
+
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const safeName = `${projectName}-3D_Surveys-Report-${dateTag}`
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/_+/g, '_');
+
+    const pdfBytes = new Uint8Array(doc.output('arraybuffer'));
+    return saveOrShareFile(pdfBytes, `${safeName}.pdf`, 'application/pdf', {
+      category: 'other',
+      projectId,
+      projectName,
+      boreholeName: '3D Surveys',
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : '3D Surveys Report PDF export failed.',
     };
   }
 }

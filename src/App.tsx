@@ -19,6 +19,7 @@ import {
   MagExInstallationData,
   ManualMonitoringSubView,
   Project,
+  ProjectSurvey3dData,
   ReadingSession,
   ReadingUnit,
   ShiftReport,
@@ -65,6 +66,7 @@ import {
 import { IpxInstallationView } from './components/IpxInstallationView';
 import { CrackMetersView } from './components/CrackMetersView';
 import { LevellingView } from './components/LevellingView';
+import { Survey3dView } from './components/Survey3dView';
 import { ShiftReportView } from './components/ShiftReportView';
 import { SavedReportsView } from './components/SavedReportsView';
 import { ChangelogView } from './components/ChangelogView';
@@ -75,6 +77,7 @@ import { WorkspaceTabsSettingsModal } from './components/WorkspaceTabsSettingsMo
 import { OfflineBanner, PWAInstallBanner } from './components/PWAInstallPanel';
 import { setActiveExportContext } from './utils/fileExport';
 import { createDefaultLevellingData } from './utils/levellingUtils';
+import { createDefaultSurvey3dData } from './utils/survey3dUtils';
 import {
   WORKSPACE_TABS,
   getFirstVisibleSection,
@@ -1099,6 +1102,149 @@ export default function App() {
     );
   };
 
+  // Manual Monitoring -> 3D Surveys save handler
+  const handleSaveSurvey3dData = (
+    projectId: string,
+    survey3dData: ProjectSurvey3dData
+  ) => {
+    setDatabase((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId ? { ...p, survey3dData } : p
+      ),
+    }));
+  };
+
+  // Move 3D Surveys dataset between projects
+  const handleMoveSurvey3dData = (
+    fromProjectId: string,
+    toProjectId: string,
+    mode: 'replace' | 'merge'
+  ) => {
+    if (fromProjectId === toProjectId) return;
+    const targetProj = database.projects.find((p) => p.id === toProjectId);
+    if (!targetProj) return;
+
+    setDatabase((prev) => {
+      const srcProj = prev.projects.find((p) => p.id === fromProjectId);
+      const dstProj = prev.projects.find((p) => p.id === toProjectId);
+      if (!srcProj || !dstProj) return prev;
+
+      const srcData = srcProj.survey3dData ?? createDefaultSurvey3dData();
+      const dstData = dstProj.survey3dData ?? createDefaultSurvey3dData();
+
+      let nextTargetData: ProjectSurvey3dData;
+      if (mode === 'replace') {
+        nextTargetData = { ...srcData };
+      } else {
+        const setupIdRemap = new Map<string, string>();
+        const mergedSetups = [...dstData.setups];
+        for (const st of srcData.setups) {
+          const match = dstData.setups.find(
+            (d) => d.name.trim().toLowerCase() === st.name.trim().toLowerCase()
+          );
+          if (match) {
+            setupIdRemap.set(st.id, match.id);
+          } else {
+            const existingIds = new Set(mergedSetups.map((d) => d.id));
+            const nextId = existingIds.has(st.id)
+              ? `stn-${crypto.randomUUID()}`
+              : st.id;
+            setupIdRemap.set(st.id, nextId);
+            mergedSetups.push({ ...st, id: nextId });
+          }
+        }
+
+        const existingPtKeys = new Set(
+          dstData.points.map((pt) => pt.pointId.trim().toLowerCase())
+        );
+        const mergedPoints = [...dstData.points];
+        for (const pt of srcData.points) {
+          const remappedSetups = (pt.assignedSetupIds ?? []).map(
+            (id) => setupIdRemap.get(id) ?? id
+          );
+          const normKey = pt.pointId.trim().toLowerCase();
+          if (existingPtKeys.has(normKey)) {
+            const match = mergedPoints.find(
+              (d) => d.pointId.trim().toLowerCase() === normKey
+            );
+            if (match && remappedSetups.length > 0) {
+              const combined = new Set([
+                ...(match.assignedSetupIds ?? []),
+                ...remappedSetups,
+              ]);
+              match.assignedSetupIds = Array.from(combined);
+            }
+            continue;
+          }
+          mergedPoints.push({
+            ...pt,
+            assignedSetupIds: remappedSetups,
+          });
+          existingPtKeys.add(normKey);
+        }
+
+        const existingSurveyIds = new Set(dstData.surveys.map((s) => s.id));
+        const mergedSurveys = [
+          ...dstData.surveys,
+          ...srcData.surveys.map((s) => ({
+            ...s,
+            id: existingSurveyIds.has(s.id) ? crypto.randomUUID() : s.id,
+            setupId: s.setupId ? setupIdRemap.get(s.setupId) ?? s.setupId : undefined,
+          })),
+        ];
+
+        const existingSketchIds = new Set(dstData.sketches.map((sk) => sk.id));
+        const mergedSketches = [
+          ...dstData.sketches,
+          ...srcData.sketches.map((sk) => ({
+            ...sk,
+            id: existingSketchIds.has(sk.id)
+              ? `s3d-sk-${crypto.randomUUID()}`
+              : sk.id,
+          })),
+        ];
+
+        nextTargetData = {
+          ...dstData,
+          setups: mergedSetups,
+          points: mergedPoints,
+          surveys: mergedSurveys,
+          sketches: mergedSketches,
+          activeSketchId:
+            dstData.activeSketchId ??
+            srcData.activeSketchId ??
+            mergedSketches[0]?.id ??
+            null,
+          baselineSurveyId: dstData.baselineSurveyId ?? srcData.baselineSurveyId,
+        };
+      }
+
+      const updatedProjects = prev.projects.map((p) => {
+        if (p.id === fromProjectId) {
+          return { ...p, survey3dData: createDefaultSurvey3dData() };
+        }
+        if (p.id === toProjectId) {
+          return { ...p, survey3dData: nextTargetData };
+        }
+        return p;
+      });
+
+      return {
+        ...prev,
+        projects: updatedProjects,
+        activeProjectId: toProjectId,
+        activeBoreholeId: dstProj.boreholes[0]?.id ?? null,
+      };
+    });
+
+    showToast(
+      mode === 'merge'
+        ? `Merged 3D Surveys data into "${targetProj.name}"`
+        : `Moved 3D Surveys data to "${targetProj.name}"`
+    );
+  };
+
   // Move Shift Report between projects
   const handleMoveShiftReport = (
     report: ShiftReport,
@@ -1532,10 +1678,10 @@ export default function App() {
       <Header
         activeSection={activeSection}
         activeView={activeView}
+        activeManualMonitoringView={activeManualMonitoringView}
         isSidebarOpen={isSidebarOpen}
         onToggleSidebar={() => setIsSidebarOpen((v) => !v)}
         hiddenSections={hiddenSections}
-        onOpenTabSettings={() => setTabSettingsOpen(true)}
         onSelectSection={handleSelectSection}
         onSelectView={handleSelectView}
         onStartNewReading={() => openNewReading('manual')}
@@ -1808,7 +1954,7 @@ export default function App() {
             </>
           )}
 
-          {/* Manual Monitoring (Levelling) */}
+          {/* Manual Monitoring (Levelling & 3D Surveys) */}
           {activeSection === 'manual_monitoring' && (
             <>
               {!activeProject ? (
@@ -1818,7 +1964,7 @@ export default function App() {
                   </h1>
                   <p className="mt-2 text-sm sm:text-base text-slate-600 max-w-md mx-auto">
                     Open Menu &amp; Projects to select or create a project for Manual
-                    Monitoring and 3D Levelling surveys.
+                    Monitoring, Levelling, and 3D Surveys.
                   </p>
                   <div className="mt-5">
                     <button
@@ -1830,6 +1976,18 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+              ) : activeManualMonitoringView === 'surveys_3d' ? (
+                <Survey3dView
+                  key={`survey3d-${activeProject.id}`}
+                  project={activeProject}
+                  projects={database.projects}
+                  onSelectProject={handleSelectProject}
+                  onCreateProject={handleCreateProject}
+                  onDeleteProject={handleDeleteProject}
+                  onSaveSurvey3dData={handleSaveSurvey3dData}
+                  onMoveSurvey3dData={handleMoveSurvey3dData}
+                  onNotify={showToast}
+                />
               ) : (
                 <LevellingView
                   key={`levelling-${activeProject.id}`}

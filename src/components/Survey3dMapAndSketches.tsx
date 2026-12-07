@@ -1,0 +1,1550 @@
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Compass,
+  Download,
+  Eye,
+  EyeOff,
+  Image as ImageIcon,
+  Link2,
+  MapPin,
+  Maximize2,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Trash2,
+  Upload,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  ProjectSurvey3dData,
+  Survey3dPoint,
+  Survey3dSetup,
+  Survey3dSketch,
+} from '../types/extensometer';
+import {
+  Survey3dPointDisplacementRow,
+  processSurvey3dSketchFile,
+} from '../utils/survey3dUtils';
+import { roundPrecision } from '../utils/calculations';
+import { exportSvgAsPng } from '../utils/schematicExport';
+
+interface Survey3dMapAndSketchesProps {
+  projectName: string;
+  data: ProjectSurvey3dData;
+  rows: Survey3dPointDisplacementRow[];
+  hiddenPointIds: Set<string>;
+  selectedPointId: string | null;
+  onSelectPointId: (pointId: string | null) => void;
+  onUpdateData: (updater: (prev: ProjectSurvey3dData) => ProjectSurvey3dData) => void;
+  onRegisterMapCaptureFn?: (fn: (() => Promise<string | null>) | null) => void;
+  onOpenSetupCreator?: () => void;
+  onNotify: (message: string) => void;
+}
+
+type ViewMode = 'map' | 'sketches';
+
+async function svgToPngDataUrl(svg: SVGSVGElement): Promise<string | null> {
+  try {
+    const cloned = svg.cloneNode(true) as SVGSVGElement;
+    if (!cloned.getAttribute('xmlns')) {
+      cloned.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    }
+    const vb = svg.viewBox?.baseVal;
+    const w = vb && vb.width > 0 ? vb.width : svg.clientWidth || 1000;
+    const h = vb && vb.height > 0 ? vb.height : svg.clientHeight || 660;
+    cloned.setAttribute('width', String(w));
+    cloned.setAttribute('height', String(h));
+
+    const serializer = new XMLSerializer();
+    const svgText = serializer.serializeToString(cloned);
+    const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = () => reject(new Error('SVG snapshot error'));
+        im.src = url;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = w * 2;
+      canvas.height = h * 2;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.scale(2, 2);
+      ctx.drawImage(img, 0, 0, w, h);
+      return canvas.toDataURL('image/png');
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  } catch {
+    return null;
+  }
+}
+
+export function Survey3dMapAndSketches({
+  projectName,
+  data,
+  rows,
+  hiddenPointIds,
+  selectedPointId,
+  onSelectPointId,
+  onUpdateData,
+  onRegisterMapCaptureFn,
+  onOpenSetupCreator,
+  onNotify,
+}: Survey3dMapAndSketchesProps) {
+  const [viewMode, setViewMode] = useState<ViewMode>('map');
+  const [mapZoomFactor, setMapZoomFactor] = useState<number>(1);
+  const [customCenter, setCustomCenter] = useState<{ e: number; n: number } | null>(
+    null
+  );
+  const [sketchZoomPct, setSketchZoomPct] = useState(100);
+  const [filterSetupId, setFilterSetupId] = useState<string>('ALL');
+  const [activeAssignSetupId, setActiveAssignSetupId] = useState<string>(
+    () => data.setups[0]?.id || ''
+  );
+  const [batchSetName, setBatchSetName] = useState<string>('ALL');
+  const [uploadingSketch, setUploadingSketch] = useState(false);
+  const [editingSketchId, setEditingSketchId] = useState<string | null>(null);
+  const [editSketchName, setEditSketchName] = useState('');
+
+  const sketchInputRef = useRef<HTMLInputElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startCenterE: number;
+    startCenterN: number;
+    moved: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (
+      activeAssignSetupId &&
+      data.setups.some((s) => s.id === activeAssignSetupId)
+    ) {
+      return;
+    }
+    setActiveAssignSetupId(data.setups[0]?.id || '');
+  }, [data.setups, activeAssignSetupId]);
+
+  useEffect(() => {
+    if (!onRegisterMapCaptureFn) return;
+    onRegisterMapCaptureFn(async () => {
+      if (!svgRef.current) return null;
+      return svgToPngDataUrl(svgRef.current);
+    });
+    return () => onRegisterMapCaptureFn(null);
+  }, [onRegisterMapCaptureFn]);
+
+  const setupById = useMemo(() => {
+    const m = new Map<string, Survey3dSetup>();
+    for (const s of data.setups) m.set(s.id, s);
+    return m;
+  }, [data.setups]);
+
+  const rowByPointId = useMemo(() => {
+    const m = new Map<string, Survey3dPointDisplacementRow>();
+    for (const r of rows) m.set(r.point.id, r);
+    return m;
+  }, [rows]);
+
+  const visiblePoints = useMemo(
+    () => data.points.filter((p) => !hiddenPointIds.has(p.id)),
+    [data.points, hiddenPointIds]
+  );
+
+  const setNames = useMemo(() => {
+    const s = new Set<string>();
+    for (const p of data.points) s.add(p.setName || 'Prism Group');
+    return Array.from(s);
+  }, [data.points]);
+
+  const activeSketch: Survey3dSketch | null = useMemo(() => {
+    if (data.sketches.length === 0) return null;
+    if (data.activeSketchId) {
+      const found = data.sketches.find((sk) => sk.id === data.activeSketchId);
+      if (found) return found;
+    }
+    return data.sketches[0];
+  }, [data.sketches, data.activeSketchId]);
+
+  // Helper to resolve assignedSetupIds supporting either setup.id or legacy setup.name matches
+  const getPointAssignedSetups = (pt: Survey3dPoint): Survey3dSetup[] => {
+    const raw = pt.assignedSetupIds ?? [];
+    const matched: Survey3dSetup[] = [];
+    const seen = new Set<string>();
+    for (const token of raw) {
+      const byId = setupById.get(token);
+      if (byId && !seen.has(byId.id)) {
+        matched.push(byId);
+        seen.add(byId.id);
+        continue;
+      }
+      const norm = token.trim().toLowerCase();
+      const byName = data.setups.find((s) => s.name.trim().toLowerCase() === norm);
+      if (byName && !seen.has(byName.id)) {
+        matched.push(byName);
+        seen.add(byName.id);
+      }
+    }
+    return matched;
+  };
+
+  const togglePointSetup = (pointId: string, setupId: string) => {
+    onUpdateData((prev) => ({
+      ...prev,
+      points: prev.points.map((pt) => {
+        if (pt.id !== pointId) return pt;
+        const cur = new Set(pt.assignedSetupIds ?? []);
+        if (cur.has(setupId)) {
+          cur.delete(setupId);
+        } else {
+          cur.add(setupId);
+        }
+        return {
+          ...pt,
+          assignedSetupIds: Array.from(cur),
+        };
+      }),
+    }));
+  };
+
+  const handleBatchAssignSetToSetup = (assign: boolean) => {
+    if (!activeAssignSetupId) return;
+    const setup = setupById.get(activeAssignSetupId);
+    if (!setup) return;
+
+    let touched = 0;
+    onUpdateData((prev) => ({
+      ...prev,
+      points: prev.points.map((pt) => {
+        if (
+          batchSetName !== 'ALL' &&
+          (pt.setName || 'Prism Group') !== batchSetName
+        ) {
+          return pt;
+        }
+        const cur = new Set(pt.assignedSetupIds ?? []);
+        if (assign) {
+          if (!cur.has(activeAssignSetupId)) touched++;
+          cur.add(activeAssignSetupId);
+        } else {
+          if (cur.has(activeAssignSetupId)) touched++;
+          cur.delete(activeAssignSetupId);
+        }
+        return {
+          ...pt,
+          assignedSetupIds: Array.from(cur),
+        };
+      }),
+    }));
+    onNotify(
+      assign
+        ? `Assigned ${touched} prism(s) to ${setup.name}`
+        : `Unassigned ${touched} prism(s) from ${setup.name}`
+    );
+  };
+
+  const handleUploadSketches = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    setUploadingSketch(true);
+    try {
+      const added: Survey3dSketch[] = [];
+      for (const file of files) {
+        const sk = await processSurvey3dSketchFile(file);
+        added.push(sk);
+      }
+      onUpdateData((prev) => ({
+        ...prev,
+        sketches: [...prev.sketches, ...added],
+        activeSketchId: added[added.length - 1]?.id ?? prev.activeSketchId,
+      }));
+      setViewMode('sketches');
+      onNotify(
+        added.length === 1
+          ? `Uploaded sketch "${added[0].name}"`
+          : `Uploaded ${added.length} survey sketches`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not read sketch file.');
+    } finally {
+      setUploadingSketch(false);
+    }
+  };
+
+  // Compute Coordinate Plan Geometry (equal aspect ratio)
+  const svgW = 960;
+  const svgH = 600;
+  const pad = { left: 74, right: 34, top: 34, bottom: 56 };
+  const innerW = svgW - pad.left - pad.right;
+  const innerH = svgH - pad.top - pad.bottom;
+
+  const mapProjection = useMemo(() => {
+    const coords: Array<{ e: number; n: number }> = [];
+    for (const s of data.setups) {
+      if (Number.isFinite(s.easting) && Number.isFinite(s.northing)) {
+        coords.push({ e: s.easting, n: s.northing });
+      }
+    }
+    for (const p of visiblePoints) {
+      const r = rowByPointId.get(p.id);
+      const e = r?.current?.easting ?? p.baseEasting;
+      const n = r?.current?.northing ?? p.baseNorthing;
+      if (e !== null && n !== null && Number.isFinite(e) && Number.isFinite(n)) {
+        coords.push({ e, n });
+      }
+    }
+
+    if (coords.length === 0) {
+      return null;
+    }
+
+    let minE = Infinity;
+    let maxE = -Infinity;
+    let minN = Infinity;
+    let maxN = -Infinity;
+    for (const c of coords) {
+      if (c.e < minE) minE = c.e;
+      if (c.e > maxE) maxE = c.e;
+      if (c.n < minN) minN = c.n;
+      if (c.n > maxN) maxN = c.n;
+    }
+
+    const rawSpanE = Math.max(4, maxE - minE);
+    const rawSpanN = Math.max(4, maxN - minN);
+    const fitMidE = (minE + maxE) / 2;
+    const fitMidN = (minN + maxN) / 2;
+
+    const paddedSpanE = rawSpanE * 1.24;
+    const paddedSpanN = rawSpanN * 1.24;
+    const baseScale = Math.min(innerW / paddedSpanE, innerH / paddedSpanN);
+    const scale = baseScale * mapZoomFactor;
+
+    const centerE = customCenter ? customCenter.e : fitMidE;
+    const centerN = customCenter ? customCenter.n : fitMidN;
+
+    const viewSpanE = innerW / scale;
+    const viewSpanN = innerH / scale;
+    const worldMinE = centerE - viewSpanE / 2;
+    const worldMaxE = centerE + viewSpanE / 2;
+    const worldMinN = centerN - viewSpanN / 2;
+    const worldMaxN = centerN + viewSpanN / 2;
+
+    const toPx = (e: number, n: number) => ({
+      x: pad.left + (e - worldMinE) * scale,
+      y: pad.top + (worldMaxN - n) * scale,
+    });
+
+    // Nice scale bar length in metres
+    const targetBarM = viewSpanE * 0.18;
+    const niceSteps = [0.2, 0.5, 1, 2, 5, 10, 20, 25, 50, 100, 250, 500, 1000];
+    const scaleBarM =
+      niceSteps.find((s) => s >= targetBarM) ?? niceSteps[niceSteps.length - 1];
+    const scaleBarPx = scaleBarM * scale;
+
+    return {
+      centerE,
+      centerN,
+      baseScale,
+      scale,
+      worldMinE,
+      worldMaxE,
+      worldMinN,
+      worldMaxN,
+      toPx,
+      scaleBarM,
+      scaleBarPx,
+    };
+  }, [
+    data.setups,
+    visiblePoints,
+    rowByPointId,
+    innerW,
+    innerH,
+    pad.left,
+    pad.top,
+    mapZoomFactor,
+    customCenter,
+  ]);
+
+  // Determine if exactly one setup is selected / isolated for "Fit to View" option
+  const singleSelectedSetup: Survey3dSetup | null = useMemo(() => {
+    if (filterSetupId !== 'ALL') {
+      return setupById.get(filterSetupId) ?? null;
+    }
+    if (data.setups.length === 1) {
+      return data.setups[0];
+    }
+    return null;
+  }, [filterSetupId, setupById, data.setups]);
+
+  const handleFitSetupToView = (setup: Survey3dSetup) => {
+    if (!mapProjection) return;
+    const targetCoords: Array<{ e: number; n: number }> = [];
+    if (Number.isFinite(setup.easting) && Number.isFinite(setup.northing)) {
+      targetCoords.push({ e: setup.easting, n: setup.northing });
+    }
+
+    const assignedCoords: Array<{ e: number; n: number }> = [];
+    for (const pt of visiblePoints) {
+      const assigned = getPointAssignedSetups(pt).some((s) => s.id === setup.id);
+      if (!assigned) continue;
+      const r = rowByPointId.get(pt.id);
+      const e = r?.current?.easting ?? pt.baseEasting;
+      const n = r?.current?.northing ?? pt.baseNorthing;
+      if (e !== null && n !== null && Number.isFinite(e) && Number.isFinite(n)) {
+        assignedCoords.push({ e, n });
+      }
+    }
+
+    if (assignedCoords.length > 0) {
+      targetCoords.push(...assignedCoords);
+    } else {
+      // Fallback: if no prisms are assigned to this setup yet, include all visible prisms
+      for (const pt of visiblePoints) {
+        const r = rowByPointId.get(pt.id);
+        const e = r?.current?.easting ?? pt.baseEasting;
+        const n = r?.current?.northing ?? pt.baseNorthing;
+        if (e !== null && n !== null && Number.isFinite(e) && Number.isFinite(n)) {
+          targetCoords.push({ e, n });
+        }
+      }
+    }
+
+    if (targetCoords.length === 0) return;
+
+    let minE = Infinity;
+    let maxE = -Infinity;
+    let minN = Infinity;
+    let maxN = -Infinity;
+    for (const c of targetCoords) {
+      if (c.e < minE) minE = c.e;
+      if (c.e > maxE) maxE = c.e;
+      if (c.n < minN) minN = c.n;
+      if (c.n > maxN) maxN = c.n;
+    }
+
+    const spanE = Math.max(4, maxE - minE);
+    const spanN = Math.max(4, maxN - minN);
+    const midE = (minE + maxE) / 2;
+    const midN = (minN + maxN) / 2;
+
+    const targetScale = Math.min(innerW / (spanE * 1.24), innerH / (spanN * 1.24));
+    const nextZoom = Math.min(
+      8,
+      Math.max(0.25, targetScale / mapProjection.baseScale)
+    );
+
+    setCustomCenter({ e: midE, n: midN });
+    setMapZoomFactor(roundPrecision(nextZoom, 3));
+    onNotify(
+      assignedCoords.length > 0
+        ? `Fitted ${setup.name} and ${assignedCoords.length} assigned prism(s) to view`
+        : `Fitted ${setup.name} and visible prisms to view`
+    );
+  };
+
+  // Attach smooth non-passive mouse wheel zoom on the SVG element
+  useEffect(() => {
+    const svgEl = svgRef.current;
+    if (!svgEl || !mapProjection || viewMode !== 'map') return;
+    const onWheel = (ev: WheelEvent) => {
+      ev.preventDefault();
+      const step = ev.deltaY < 0 ? 1.18 : 1 / 1.18;
+      setMapZoomFactor((z) => {
+        const nextZ = Math.min(8, Math.max(0.25, z * step));
+        return roundPrecision(nextZ, 3);
+      });
+    };
+    svgEl.addEventListener('wheel', onWheel, { passive: false });
+    return () => svgEl.removeEventListener('wheel', onWheel);
+  }, [mapProjection, viewMode]);
+
+  const selectedPoint =
+    data.points.find((p) => p.id === selectedPointId) ?? data.points[0] ?? null;
+
+  return (
+    <div className="space-y-4">
+      <input
+        ref={sketchInputRef}
+        type="file"
+        accept=".png,.jpg,.jpeg,.webp,.svg,.pdf,image/*,application/pdf"
+        multiple
+        onChange={handleUploadSketches}
+        className="hidden"
+      />
+
+      {/* Top Mode & Sketch Upload Bar — Clean, Wrapping, Non-Overlapping */}
+      <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={() => setViewMode('map')}
+              className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 text-sm font-semibold transition-colors ${
+                viewMode === 'map'
+                  ? 'bg-white text-sky-900 border border-sky-200 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Compass className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Point &amp; Setup Map</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('sketches')}
+              className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 text-sm font-semibold transition-colors ${
+                viewMode === 'sketches'
+                  ? 'bg-white text-sky-900 border border-sky-200 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ImageIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Sketches ({data.sketches.length})</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={uploadingSketch}
+              onClick={() => sketchInputRef.current?.click()}
+              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3.5 text-xs sm:text-sm font-semibold text-sky-900 hover:bg-sky-100 disabled:opacity-60"
+            >
+              <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>
+                {uploadingSketch ? 'Processing Sketch...' : 'Upload Survey Sketch(es)'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Map View Controls */}
+        {viewMode === 'map' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateData((prev) => ({ ...prev, showPointIds: !prev.showPointIds }))
+                }
+                className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                  data.showPointIds
+                    ? 'border-sky-300 bg-sky-50 text-sky-900'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {data.showPointIds ? (
+                  <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>Point IDs</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateData((prev) => ({ ...prev, showSetupIds: !prev.showSetupIds }))
+                }
+                className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                  data.showSetupIds
+                    ? 'border-sky-300 bg-sky-50 text-sky-900'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {data.showSetupIds ? (
+                  <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>Setup IDs</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateData((prev) => ({
+                    ...prev,
+                    showSightLines: !prev.showSightLines,
+                  }))
+                }
+                className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                  data.showSightLines
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Link2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Sight Lines</span>
+              </button>
+
+              {data.setups.length > 0 && (
+                <select
+                  aria-label="Highlight setup sight lines"
+                  value={filterSetupId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setFilterSetupId(nextId);
+                    if (nextId !== 'ALL') {
+                      setActiveAssignSetupId(nextId);
+                    }
+                  }}
+                  className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 focus:border-sky-600 focus:outline-none"
+                >
+                  <option value="ALL">All Setups ({data.setups.length})</option>
+                  {data.setups.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      Focus: {st.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {singleSelectedSetup && (
+                <button
+                  type="button"
+                  onClick={() => handleFitSetupToView(singleSelectedSetup)}
+                  title={`Fit ${singleSelectedSetup.name} and its prisms to view`}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-sky-400 bg-sky-50 px-3 text-xs font-semibold text-sky-900 hover:bg-sky-100"
+                >
+                  <Maximize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Fit {singleSelectedSetup.name} to View</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setMapZoomFactor((z) =>
+                    roundPrecision(Math.max(0.25, z / 1.25), 3)
+                  )
+                }
+                title="Zoom out map"
+                className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              >
+                <ZoomOut className="w-4 h-4" aria-hidden="true" />
+              </button>
+              <span className="text-xs font-mono font-semibold text-slate-600 px-1.5 min-w-[44px] text-center">
+                {Math.round(mapZoomFactor * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setMapZoomFactor((z) =>
+                    roundPrecision(Math.min(8, z * 1.25), 3)
+                  )
+                }
+                title="Zoom in map"
+                className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              >
+                <ZoomIn className="w-4 h-4" aria-hidden="true" />
+              </button>
+              {(mapZoomFactor !== 1 || customCenter !== null) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMapZoomFactor(1);
+                    setCustomCenter(null);
+                  }}
+                  className="min-h-[38px] inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Fit All</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!svgRef.current}
+                onClick={async () => {
+                  if (!svgRef.current) return;
+                  const safe = `${projectName}-3D_Surveys_Map`
+                    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+                    .replace(/_+/g, '_');
+                  const res = await exportSvgAsPng(svgRef.current, `${safe}.png`);
+                  onNotify(res.message);
+                }}
+                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Map PNG</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* MODE A: Interactive Coordinate Plan + Easy Point-to-Setup Assignment */}
+      {viewMode === 'map' ? (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            {!mapProjection ? (
+              <div className="p-8 text-center space-y-2">
+                <p className="text-sm font-semibold text-slate-800">
+                  No prism coordinates or setup stations added yet.
+                </p>
+                <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
+                  Upload a Points coordinates Excel sheet, add Setups &amp; Points in
+                  Points, Setups &amp; Data, or load the Example Job above.
+                </p>
+              </div>
+            ) : (
+              <div className="bg-slate-50/40" data-no-swipe="true">
+                <svg
+                  ref={svgRef}
+                  viewBox={`0 0 ${svgW} ${svgH}`}
+                  className="w-full h-auto block select-none bg-white cursor-grab active:cursor-grabbing touch-none"
+                  role="img"
+                  aria-label="3D Surveys Prism and Setup Plan"
+                  onPointerDown={(e) => {
+                    if (e.button !== 0 && e.pointerType === 'mouse') return;
+                    dragRef.current = {
+                      pointerId: e.pointerId,
+                      startClientX: e.clientX,
+                      startClientY: e.clientY,
+                      startCenterE: mapProjection.centerE,
+                      startCenterN: mapProjection.centerN,
+                      moved: false,
+                    };
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                      // ignore if unsupported
+                    }
+                  }}
+                  onPointerMove={(e) => {
+                    const drag = dragRef.current;
+                    if (!drag || drag.pointerId !== e.pointerId) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    if (rect.width <= 0 || rect.height <= 0) return;
+                    const dxPx = e.clientX - drag.startClientX;
+                    const dyPx = e.clientY - drag.startClientY;
+                    if (!drag.moved && Math.hypot(dxPx, dyPx) < 5) return;
+                    drag.moved = true;
+                    const svgDx = dxPx * (svgW / rect.width);
+                    const svgDy = dyPx * (svgH / rect.height);
+                    setCustomCenter({
+                      e: drag.startCenterE - svgDx / mapProjection.scale,
+                      n: drag.startCenterN + svgDy / mapProjection.scale,
+                    });
+                  }}
+                  onPointerUp={(e) => {
+                    const drag = dragRef.current;
+                    if (drag && drag.pointerId === e.pointerId) {
+                      dragRef.current = null;
+                      try {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      } catch {
+                        // ignore
+                      }
+                    }
+                  }}
+                  onPointerCancel={() => {
+                    dragRef.current = null;
+                  }}
+                >
+                  <defs>
+                    <clipPath id="s3d-map-plot-clip">
+                      <rect
+                        x={pad.left}
+                        y={pad.top}
+                        width={innerW}
+                        height={innerH}
+                      />
+                    </clipPath>
+                  </defs>
+                  <rect x={0} y={0} width={svgW} height={svgH} fill="#FFFFFF" />
+                  <rect
+                    x={pad.left}
+                    y={pad.top}
+                    width={innerW}
+                    height={innerH}
+                    fill="#F8FAFC"
+                    stroke="#CBD5E1"
+                    strokeWidth={1.2}
+                  />
+
+                    {/* Grid Lines & Axis Coordinates */}
+                    {[0, 0.25, 0.5, 0.75, 1].map((frac, idx) => {
+                      const gx = pad.left + frac * innerW;
+                      const gy = pad.top + frac * innerH;
+                      const eVal =
+                        mapProjection.worldMinE +
+                        frac * (mapProjection.worldMaxE - mapProjection.worldMinE);
+                      const nVal =
+                        mapProjection.worldMaxN -
+                        frac * (mapProjection.worldMaxN - mapProjection.worldMinN);
+                      return (
+                        <g key={idx}>
+                          <line
+                            x1={gx}
+                            y1={pad.top}
+                            x2={gx}
+                            y2={pad.top + innerH}
+                            stroke="#E2E8F0"
+                            strokeWidth={1}
+                          />
+                          <text
+                            x={gx}
+                            y={pad.top + innerH + 18}
+                            textAnchor="middle"
+                            fontSize={11}
+                            fill="#475569"
+                            fontFamily="ui-monospace, monospace"
+                          >
+                            {roundPrecision(eVal, 1)}
+                          </text>
+                          <line
+                            x1={pad.left}
+                            y1={gy}
+                            x2={pad.left + innerW}
+                            y2={gy}
+                            stroke="#E2E8F0"
+                            strokeWidth={1}
+                          />
+                          <text
+                            x={pad.left - 8}
+                            y={gy + 4}
+                            textAnchor="end"
+                            fontSize={11}
+                            fill="#475569"
+                            fontFamily="ui-monospace, monospace"
+                          >
+                            {roundPrecision(nVal, 1)}
+                          </text>
+                        </g>
+                      );
+                    })}
+
+                    <text
+                      x={pad.left + innerW / 2}
+                      y={svgH - 12}
+                      textAnchor="middle"
+                      fontSize={12}
+                      fontWeight={700}
+                      fill="#334155"
+                    >
+                      Easting (m)
+                    </text>
+                    <text
+                      x={18}
+                      y={pad.top + innerH / 2}
+                      textAnchor="middle"
+                      fontSize={12}
+                      fontWeight={700}
+                      fill="#334155"
+                      transform={`rotate(-90 18 ${pad.top + innerH / 2})`}
+                    >
+                      Northing (m)
+                    </text>
+
+                    {/* North Arrow & Scale Bar (top-right inside plot) */}
+                    <g transform={`translate(${pad.left + innerW - 72}, ${pad.top + 16})`}>
+                      <rect
+                        x={-8}
+                        y={-6}
+                        width={70}
+                        height={58}
+                        rx={8}
+                        fill="#FFFFFF"
+                        fillOpacity={0.92}
+                        stroke="#CBD5E1"
+                      />
+                      <polygon points="27,4 20,22 27,17 34,22" fill="#0F172A" />
+                      <text
+                        x={27}
+                        y={34}
+                        textAnchor="middle"
+                        fontSize={11}
+                        fontWeight={800}
+                        fill="#0F172A"
+                      >
+                        N
+                      </text>
+                    </g>
+
+                    {/* Scale Bar bottom-left inside plot */}
+                    <g transform={`translate(${pad.left + 14}, ${pad.top + innerH - 26})`}>
+                      <rect
+                        x={-6}
+                        y={-12}
+                        width={Math.max(76, mapProjection.scaleBarPx + 14)}
+                        height={28}
+                        rx={6}
+                        fill="#FFFFFF"
+                        fillOpacity={0.9}
+                        stroke="#CBD5E1"
+                      />
+                      <line
+                        x1={2}
+                        y1={6}
+                        x2={2 + mapProjection.scaleBarPx}
+                        y2={6}
+                        stroke="#0F172A"
+                        strokeWidth={2.5}
+                      />
+                      <line x1={2} y1={1} x2={2} y2={11} stroke="#0F172A" strokeWidth={2} />
+                      <line
+                        x1={2 + mapProjection.scaleBarPx}
+                        y1={1}
+                        x2={2 + mapProjection.scaleBarPx}
+                        y2={11}
+                        stroke="#0F172A"
+                        strokeWidth={2}
+                      />
+                      <text
+                        x={2 + mapProjection.scaleBarPx / 2}
+                        y={-1}
+                        textAnchor="middle"
+                        fontSize={10.5}
+                        fontWeight={700}
+                        fill="#0F172A"
+                      >
+                        {mapProjection.scaleBarM} m
+                      </text>
+                    </g>
+
+                    {/* Sight Lines, Prisms & Setups clipped inside plot frame */}
+                    <g clipPath="url(#s3d-map-plot-clip)">
+                      {/* Sight Lines: Setup -> Assigned Prism Points */}
+                      {data.showSightLines &&
+                        visiblePoints.map((pt) => {
+                          const row = rowByPointId.get(pt.id);
+                          const ptE = row?.current?.easting ?? pt.baseEasting;
+                          const ptN = row?.current?.northing ?? pt.baseNorthing;
+                          if (ptE === null || ptN === null) return null;
+                          const pPos = mapProjection.toPx(ptE, ptN);
+                          const assigned = getPointAssignedSetups(pt);
+
+                          return assigned.map((st) => {
+                            if (filterSetupId !== 'ALL' && st.id !== filterSetupId) {
+                              return null;
+                            }
+                            const sPos = mapProjection.toPx(st.easting, st.northing);
+                            const isHighlighted =
+                              selectedPointId === pt.id || activeAssignSetupId === st.id;
+                            return (
+                              <line
+                                key={`sight-${st.id}-${pt.id}`}
+                                x1={sPos.x}
+                                y1={sPos.y}
+                                x2={pPos.x}
+                                y2={pPos.y}
+                                stroke={st.color || '#0284C7'}
+                                strokeWidth={isHighlighted ? 2.2 : 1.5}
+                                strokeDasharray="6 4"
+                                strokeOpacity={isHighlighted ? 0.85 : 0.55}
+                              />
+                            );
+                          });
+                        })}
+
+                      {/* Prism Points */}
+                      {visiblePoints.map((pt) => {
+                        const row = rowByPointId.get(pt.id);
+                        const ptE = row?.current?.easting ?? pt.baseEasting;
+                        const ptN = row?.current?.northing ?? pt.baseNorthing;
+                        if (ptE === null || ptN === null) return null;
+                        const pos = mapProjection.toPx(ptE, ptN);
+                        const assigned = getPointAssignedSetups(pt);
+                        const matchesFilter =
+                          filterSetupId === 'ALL' ||
+                          assigned.some((s) => s.id === filterSetupId);
+                        const isSelected = selectedPointId === pt.id;
+                        const color = row?.triggerHex || '#0284C7';
+                        const assignedToActiveSetup =
+                          Boolean(activeAssignSetupId) &&
+                          assigned.some((s) => s.id === activeAssignSetupId);
+
+                        return (
+                          <g
+                            key={pt.id}
+                            style={{ cursor: 'pointer' }}
+                            opacity={matchesFilter ? 1 : 0.28}
+                            onClick={() => onSelectPointId(pt.id)}
+                          >
+                            {isSelected && (
+                              <circle
+                                cx={pos.x}
+                                cy={pos.y}
+                                r={13}
+                                fill="none"
+                                stroke="#0F172A"
+                                strokeWidth={2.2}
+                              />
+                            )}
+                            {assignedToActiveSetup && !isSelected && (
+                              <circle
+                                cx={pos.x}
+                                cy={pos.y}
+                                r={10.5}
+                                fill="none"
+                                stroke={
+                                  setupById.get(activeAssignSetupId)?.color || '#0284C7'
+                                }
+                                strokeWidth={2}
+                              />
+                            )}
+                            <circle
+                              cx={pos.x}
+                              cy={pos.y}
+                              r={6.5}
+                              fill={color}
+                              stroke="#FFFFFF"
+                              strokeWidth={2}
+                            />
+                            {data.showPointIds && (
+                              <g>
+                                <text
+                                  x={pos.x + 10}
+                                  y={pos.y + 4}
+                                  fontSize={11.5}
+                                  fontWeight={700}
+                                  stroke="#FFFFFF"
+                                  strokeWidth={3.5}
+                                  paintOrder="stroke"
+                                  fill="#0F172A"
+                                >
+                                  {pt.pointId}
+                                </text>
+                              </g>
+                            )}
+                          </g>
+                        );
+                      })}
+
+                      {/* Total Station Setups (Triangles) */}
+                      {data.setups.map((st) => {
+                        const pos = mapProjection.toPx(st.easting, st.northing);
+                        const dimmed =
+                          filterSetupId !== 'ALL' && filterSetupId !== st.id;
+                        const isActive = activeAssignSetupId === st.id;
+                        const tri = `${pos.x},${pos.y - 11} ${pos.x - 10},${
+                          pos.y + 8
+                        } ${pos.x + 10},${pos.y + 8}`;
+
+                        return (
+                          <g
+                            key={st.id}
+                            style={{ cursor: 'pointer' }}
+                            opacity={dimmed ? 0.35 : 1}
+                            onClick={() => setActiveAssignSetupId(st.id)}
+                          >
+                            {isActive && (
+                              <circle
+                                cx={pos.x}
+                                cy={pos.y}
+                                r={16}
+                                fill="none"
+                                stroke={st.color}
+                                strokeWidth={2}
+                                strokeDasharray="3 2"
+                              />
+                            )}
+                            <polygon
+                              points={tri}
+                              fill={st.color || '#0284C7'}
+                              stroke="#FFFFFF"
+                              strokeWidth={2}
+                              strokeLinejoin="round"
+                            />
+                            {data.showSetupIds && (
+                              <text
+                                x={pos.x}
+                                y={pos.y - 15}
+                                textAnchor="middle"
+                                fontSize={12}
+                                fontWeight={800}
+                                stroke="#FFFFFF"
+                                strokeWidth={4}
+                                paintOrder="stroke"
+                                fill={st.color || '#0F172A'}
+                              >
+                                {st.name}
+                              </text>
+                            )}
+                          </g>
+                        );
+                      })}
+                    </g>
+                  </svg>
+              </div>
+            )}
+
+            {/* Map Legend Strip cleanly underneath SVG */}
+            <div className="border-t border-slate-200 bg-slate-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                  <span className="text-sky-600 text-sm leading-none">▲</span>
+                  <span>Setup Station ({data.setups.length})</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                  <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                  <span>Prism Point ({visiblePoints.length} visible)</span>
+                </span>
+                {data.showSightLines && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-block w-5 border-t-2 border-dashed border-sky-600" />
+                    <span>Setup Sight Line</span>
+                  </span>
+                )}
+              </div>
+              <span>Tap any Setup ▲ or Prism ● on the map to assign links below.</span>
+            </div>
+          </div>
+
+          {/* Simple Point-to-Setup Assignment Panel */}
+          <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Link2 className="w-4 h-4 text-sky-700" aria-hidden="true" />
+                  <span>Assign Prisms to Total Station Setups</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Tap a prism below (or on the map) and toggle which setups read it, or
+                  assign a full Set in one click.
+                </p>
+              </div>
+              {data.setups.length === 0 && onOpenSetupCreator && (
+                <button
+                  type="button"
+                  onClick={onOpenSetupCreator}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 text-xs font-semibold text-white hover:bg-sky-700"
+                >
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  <span>Add Setup Station</span>
+                </button>
+              )}
+            </div>
+
+            {data.setups.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-center text-xs sm:text-sm text-slate-600">
+                No Setup Stations defined yet. Add your Total Station setups (e.g.
+                STN-01, STN-02) in &ldquo;Points, Setups &amp; Data&rdquo; to draw sight
+                lines and assign points.
+              </div>
+            ) : data.points.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-center text-xs sm:text-sm text-slate-600">
+                Add or upload Prism Points first to assign them to Setups.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {/* Left: Active Setup + Quick Batch Set Assignment */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                  <div>
+                    <div className="text-xs font-bold uppercase tracking-wide text-slate-500 mb-1.5">
+                      1. Select Active Setup
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {data.setups.map((st) => {
+                        const count = data.points.filter((pt) =>
+                          getPointAssignedSetups(pt).some((s) => s.id === st.id)
+                        ).length;
+                        const active = activeAssignSetupId === st.id;
+                        return (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => setActiveAssignSetupId(st.id)}
+                            className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                              active
+                                ? 'border-slate-900 bg-white text-slate-900 shadow-2xs'
+                                : 'border-slate-200 bg-white/80 text-slate-700 hover:bg-white'
+                            }`}
+                          >
+                            <span
+                              className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: st.color }}
+                            />
+                            <span>{st.name}</span>
+                            <span className="font-mono text-[11px] text-slate-500">
+                              ({count})
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Quick Batch Set -> Active Setup */}
+                  <div className="pt-2 border-t border-slate-200 space-y-2">
+                    <div className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                      Quick Batch Assign by Set
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={batchSetName}
+                        onChange={(e) => setBatchSetName(e.target.value)}
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800"
+                      >
+                        <option value="ALL">All Points ({data.points.length})</option>
+                        {setNames.map((sn) => (
+                          <option key={sn} value={sn}>
+                            Set: {sn}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => handleBatchAssignSetToSetup(true)}
+                        className="min-h-[38px] inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 text-xs font-semibold text-white hover:bg-sky-700"
+                      >
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Assign to Selected Setup</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleBatchAssignSetToSetup(false)}
+                        className="min-h-[38px] inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        <span>Clear</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Quick single-tap matrix for Active Setup */}
+                  {activeAssignSetupId && (
+                    <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                      <div className="text-xs font-semibold text-slate-700">
+                        Tap prisms read from{' '}
+                        <span className="font-bold text-slate-900">
+                          {setupById.get(activeAssignSetupId)?.name}
+                        </span>
+                        :
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {data.points.map((pt) => {
+                          const assigned = getPointAssignedSetups(pt).some(
+                            (s) => s.id === activeAssignSetupId
+                          );
+                          return (
+                            <button
+                              key={pt.id}
+                              type="button"
+                              onClick={() => togglePointSetup(pt.id, activeAssignSetupId)}
+                              className={`min-h-[34px] inline-flex items-center gap-1 rounded-lg border px-2.5 text-xs font-mono font-semibold transition-colors ${
+                                assigned
+                                  ? 'border-sky-600 bg-sky-600 text-white'
+                                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {assigned && <Check className="w-3 h-3" aria-hidden="true" />}
+                              <span>{pt.pointId}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Right: Selected Prism Point Inspector */}
+                {selectedPoint && (
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                          Selected Prism Point
+                        </div>
+                        <div className="text-sm font-bold text-slate-900 flex items-center gap-2 mt-0.5">
+                          <MapPin className="w-4 h-4 text-sky-600" aria-hidden="true" />
+                          <span className="font-mono">{selectedPoint.pointId}</span>
+                          <span className="text-xs font-normal text-slate-500">
+                            ({selectedPoint.setName})
+                          </span>
+                        </div>
+                      </div>
+                      <select
+                        aria-label="Pick prism point"
+                        value={selectedPoint.id}
+                        onChange={(e) => onSelectPointId(e.target.value)}
+                        className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800"
+                      >
+                        {data.points.map((pt) => (
+                          <option key={pt.id} value={pt.id}>
+                            {pt.pointId} · {pt.setName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs font-mono">
+                      <div>
+                        <span className="text-slate-500 block font-sans">Base E</span>
+                        <span className="font-semibold text-slate-900">
+                          {selectedPoint.baseEasting?.toFixed(4) ?? '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block font-sans">Base N</span>
+                        <span className="font-semibold text-slate-900">
+                          {selectedPoint.baseNorthing?.toFixed(4) ?? '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block font-sans">Base Elev</span>
+                        <span className="font-semibold text-slate-900">
+                          {selectedPoint.baseElevation?.toFixed(4) ?? '—'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-semibold text-slate-700">
+                        Setups reading {selectedPoint.pointId}:
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {data.setups.map((st) => {
+                          const assigned = getPointAssignedSetups(selectedPoint).some(
+                            (s) => s.id === st.id
+                          );
+                          return (
+                            <button
+                              key={st.id}
+                              type="button"
+                              onClick={() => togglePointSetup(selectedPoint.id, st.id)}
+                              className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                                assigned
+                                  ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+                                  : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                              }`}
+                            >
+                              <span
+                                className="inline-block w-2.5 h-2.5 rounded-full"
+                                style={{ backgroundColor: st.color }}
+                              />
+                              <span>{st.name}</span>
+                              {assigned && (
+                                <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* MODE B: Uploaded Survey Sketches (Multiple Sketches, Easy Switcher, No Alignment Required) */
+        <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-4">
+          {data.sketches.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-6 py-10 text-center space-y-3">
+              <ImageIcon className="w-8 h-8 text-slate-400 mx-auto" aria-hidden="true" />
+              <div className="text-sm font-bold text-slate-900">
+                No previous survey sketches uploaded yet
+              </div>
+              <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
+                Upload hand sketches, total station setup sheets, or previous PDF/photo
+                markups (PNG, JPG, WebP, SVG, or Page-1 PDF). You can upload multiple
+                sketches and flip between them anytime — no coordinate alignment needed.
+              </p>
+              <button
+                type="button"
+                onClick={() => sketchInputRef.current?.click()}
+                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700"
+              >
+                <Upload className="w-4 h-4" aria-hidden="true" />
+                <span>Upload Survey Sketch(es)</span>
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Sketch Switcher Pills */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                    Saved Survey Sketches ({data.sketches.length})
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSketchZoomPct((z) => Math.max(50, z - 25))}
+                      className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      title="Zoom out sketch"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                    <span className="text-xs font-mono font-semibold text-slate-600 px-1">
+                      {sketchZoomPct}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSketchZoomPct((z) => Math.min(250, z + 25))}
+                      className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      title="Zoom in sketch"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                    {sketchZoomPct !== 100 && (
+                      <button
+                        type="button"
+                        onClick={() => setSketchZoomPct(100)}
+                        className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Fit
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {data.sketches.map((sk) => {
+                    const isActive = activeSketch?.id === sk.id;
+                    const isEditing = editingSketchId === sk.id;
+                    return (
+                      <div
+                        key={sk.id}
+                        className={`inline-flex items-center gap-1 rounded-xl border p-1 transition-colors ${
+                          isActive
+                            ? 'border-sky-600 bg-sky-50'
+                            : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+                        }`}
+                      >
+                        {isEditing ? (
+                          <div className="flex items-center gap-1 px-1">
+                            <input
+                              type="text"
+                              value={editSketchName}
+                              onChange={(e) => setEditSketchName(e.target.value)}
+                              className="min-h-[32px] w-36 rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-900"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const trimmed = editSketchName.trim();
+                                if (trimmed) {
+                                  onUpdateData((prev) => ({
+                                    ...prev,
+                                    sketches: prev.sketches.map((s) =>
+                                      s.id === sk.id ? { ...s, name: trimmed } : s
+                                    ),
+                                  }));
+                                }
+                                setEditingSketchId(null);
+                              }}
+                              className="min-h-[32px] rounded-lg bg-sky-600 px-2 text-xs font-semibold text-white"
+                            >
+                              Save
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateData((prev) => ({
+                                  ...prev,
+                                  activeSketchId: sk.id,
+                                }))
+                              }
+                              className={`min-h-[34px] rounded-lg px-2.5 text-xs font-semibold text-left ${
+                                isActive ? 'text-sky-900' : 'text-slate-700'
+                              }`}
+                            >
+                              {sk.name}
+                            </button>
+                            <button
+                              type="button"
+                              title="Rename sketch"
+                              onClick={() => {
+                                setEditingSketchId(sk.id);
+                                setEditSketchName(sk.name);
+                              }}
+                              className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-white hover:text-slate-800"
+                            >
+                              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Delete sketch"
+                              onClick={() => {
+                                onUpdateData((prev) => {
+                                  const remaining = prev.sketches.filter(
+                                    (s) => s.id !== sk.id
+                                  );
+                                  return {
+                                    ...prev,
+                                    sketches: remaining,
+                                    activeSketchId:
+                                      prev.activeSketchId === sk.id
+                                        ? remaining[0]?.id ?? null
+                                        : prev.activeSketchId,
+                                  };
+                                });
+                                onNotify(`Removed sketch "${sk.name}"`);
+                              }}
+                              className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50 hover:text-rose-700"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Active Sketch Viewer */}
+              {activeSketch && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 overflow-hidden">
+                  <div className="border-b border-slate-200 bg-white px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                    <div>
+                      <span className="font-bold text-slate-900">{activeSketch.name}</span>{' '}
+                      <span className="text-slate-400">·</span>{' '}
+                      <span>
+                        {activeSketch.widthPx}×{activeSketch.heightPx}px (
+                        {activeSketch.sizeKb} KB)
+                      </span>
+                    </div>
+                    <a
+                      href={activeSketch.dataUrl}
+                      download={`${activeSketch.name.replace(/[^a-zA-Z0-9_-]+/g, '_')}.jpg`}
+                      className="inline-flex items-center gap-1 font-semibold text-sky-700 hover:text-sky-900"
+                    >
+                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Download Sketch</span>
+                    </a>
+                  </div>
+                  <div
+                    className="overflow-auto p-3 flex justify-center bg-slate-100/70 max-h-[620px]"
+                    data-no-swipe="true"
+                  >
+                    <img
+                      src={activeSketch.dataUrl}
+                      alt={activeSketch.name}
+                      style={{
+                        width: `${sketchZoomPct}%`,
+                        maxWidth: sketchZoomPct <= 100 ? '100%' : 'none',
+                      }}
+                      className="h-auto object-contain rounded-lg border border-slate-200 bg-white shadow-xs"
+                    />
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

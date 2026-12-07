@@ -106,6 +106,7 @@ jobs:
             exit 1
           fi
           gh release upload "$TAG" "${FILES[@]}" --clobber
+          gh release edit "$TAG" --draft=false --latest || true
 
       - name: Upload Windows Installer Artifact (manual dispatch)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}

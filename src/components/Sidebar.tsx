@@ -793,18 +793,28 @@ export function Sidebar({
             aria-label="App Modules"
             className="pt-4 border-t border-slate-200 space-y-2"
           >
-            <div className="flex items-center justify-between gap-2 px-1 pb-1">
+            <div className="flex items-center justify-between gap-2 px-1 pb-1.5">
               <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
                 Workspace Mode
               </div>
               <button
                 type="button"
                 onClick={onOpenTabSettings}
-                title="Show or hide tree tabs"
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 hover:bg-sky-50"
+                title="Show or hide sections in the menu tree"
+                aria-label="Show or hide sections in menu tree"
+                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                  hiddenSections.size > 0
+                    ? 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
               >
-                <Settings2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Tabs</span>
+                <Settings2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Show / Hide Tabs</span>
+                {hiddenSections.size > 0 && (
+                  <span className="rounded bg-sky-600 px-1.5 py-0.5 text-[10px] font-bold text-white leading-none">
+                    {hiddenSections.size} off
+                  </span>
+                )}
               </button>
             </div>
 
@@ -1082,6 +1092,20 @@ export function Sidebar({
                     }`}
                   >
                     Levelling
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectManualMonitoringView('surveys_3d');
+                      closeOnMobile();
+                    }}
+                    className={`flex min-h-[44px] w-full items-center rounded-lg px-3 text-left text-sm transition-colors ${
+                      activeManualMonitoringView === 'surveys_3d'
+                        ? 'bg-slate-100 font-semibold text-sky-800'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    }`}
+                  >
+                    3D Surveys
                   </button>
                 </div>
               )}

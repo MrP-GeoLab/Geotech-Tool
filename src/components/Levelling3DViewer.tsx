@@ -1238,66 +1238,24 @@ export function Levelling3DViewer({
   );
 
   return (
-    <div className="relative w-full h-[540px] sm:h-[620px] rounded-xl border border-slate-200 bg-slate-100 overflow-hidden select-none">
-      {/* Isolated WebGL Mount */}
-      <div ref={mountRef} className="w-full h-full" />
-
-      {webglError && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-100 p-6 text-center">
-          <div className="max-w-md rounded-xl border border-slate-300 bg-white p-5 space-y-2">
-            <p className="text-sm font-semibold text-slate-900">
-              3D Viewport Unavailable
-            </p>
-            <p className="text-xs text-slate-600">{webglError}</p>
+    <div className="w-full rounded-xl border border-slate-200 bg-white overflow-hidden select-none">
+      {/* Top Info & Export Bar (Above 3D Map — zero canvas overlap) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2.5">
+        <div className="min-w-0 flex-1">
+          <div className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
+            {points.length === 0
+              ? 'No levelling points loaded'
+              : `${visibleRows.length}/${points.length} Points · ${
+                  activeSurvey
+                    ? activeSurvey.label || formatDateTimeShort(activeSurvey.timestamp)
+                    : 'Coordinates Only'
+                }`}
+          </div>
+          <div className="font-mono tabular-nums text-[11px] text-slate-500 truncate">
+            Drag to orbit · Scroll/pinch to zoom · Vertical ×{verticalExaggeration}
           </div>
         </div>
-      )}
 
-      {/* Projected Point Labels (DOM Overlay, zero backdrop-blur) */}
-      {showPointLabels && !webglError && (
-        <div className="pointer-events-none absolute inset-0 overflow-hidden z-10">
-          {projectedLabels.map((lbl) => {
-            if (!lbl.visible) return null;
-            const isSel = lbl.id === selectedPointId || lbl.id === hoveredId;
-            return (
-              <div
-                key={lbl.id}
-                style={{
-                  transform: `translate(${lbl.x.toFixed(1)}px, ${lbl.y.toFixed(1)}px) translate(-50%, -100%)`,
-                  borderColor: lbl.colorHex,
-                }}
-                className={`absolute top-0 left-0 rounded border bg-white/95 px-1.5 py-0.5 text-[11px] leading-tight whitespace-nowrap shadow-xs ${
-                  isSel ? 'ring-2 ring-sky-600 font-bold z-20' : 'font-medium'
-                }`}
-              >
-                <span className="text-slate-900 font-semibold">{lbl.pointId}</span>{' '}
-                <span className="font-mono tabular-nums text-slate-600">
-                  {lbl.deltaText}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Top-Left Compact Spec Badge */}
-      <div className="pointer-events-none absolute top-3 left-3 z-20 max-w-[65%] rounded-lg border border-slate-300/90 bg-white/95 px-3 py-2 text-xs shadow-xs">
-        <div className="font-semibold text-slate-900 truncate">
-          {points.length === 0
-            ? 'No levelling points loaded'
-            : `${visibleRows.length}/${points.length} Points · ${
-                activeSurvey
-                  ? activeSurvey.label || formatDateTimeShort(activeSurvey.timestamp)
-                  : 'Coordinates Only'
-              }`}
-        </div>
-        <div className="font-mono tabular-nums text-[11px] text-slate-500">
-          Drag to orbit · Scroll to zoom · Vertical ×{verticalExaggeration}
-        </div>
-      </div>
-
-      {/* Top-Right Compact Legend & Snapshot Button */}
-      <div className="absolute top-3 right-3 z-20 flex flex-col items-end gap-2">
         <button
           type="button"
           onClick={() => {
@@ -1305,14 +1263,59 @@ export function Levelling3DViewer({
             if (url) onExportPng(url);
           }}
           disabled={points.length === 0}
-          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 shadow-xs hover:bg-slate-50 disabled:opacity-50"
+          className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 shadow-xs hover:bg-slate-50 disabled:opacity-50"
         >
           <Camera className="w-4 h-4 text-sky-700" aria-hidden="true" />
           <span>Export 3D PNG</span>
         </button>
+      </div>
 
+      {/* Unobstructed 3D WebGL Map Viewport */}
+      <div className="relative w-full h-[360px] sm:h-[460px] lg:h-[520px] bg-slate-100 overflow-hidden">
+        {/* Isolated WebGL Mount */}
+        <div ref={mountRef} className="w-full h-full" />
+
+        {webglError && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-100 p-6 text-center">
+            <div className="max-w-md rounded-xl border border-slate-300 bg-white p-5 space-y-2">
+              <p className="text-sm font-semibold text-slate-900">
+                3D Viewport Unavailable
+              </p>
+              <p className="text-xs text-slate-600">{webglError}</p>
+            </div>
+          </div>
+        )}
+
+        {/* Projected Point Labels (DOM Overlay, zero backdrop-blur) */}
+        {showPointLabels && !webglError && (
+          <div className="pointer-events-none absolute inset-0 overflow-hidden z-10">
+            {projectedLabels.map((lbl) => {
+              if (!lbl.visible) return null;
+              const isSel = lbl.id === selectedPointId || lbl.id === hoveredId;
+              return (
+                <div
+                  key={lbl.id}
+                  style={{
+                    transform: `translate(${lbl.x.toFixed(1)}px, ${lbl.y.toFixed(1)}px) translate(-50%, -100%)`,
+                    borderColor: lbl.colorHex,
+                  }}
+                  className={`absolute top-0 left-0 rounded border bg-white/95 px-1.5 py-0.5 text-[11px] leading-tight whitespace-nowrap shadow-xs ${
+                    isSel ? 'ring-2 ring-sky-600 font-bold z-20' : 'font-medium'
+                  }`}
+                >
+                  <span className="text-slate-900 font-semibold">{lbl.pointId}</span>{' '}
+                  <span className="font-mono tabular-nums text-slate-600">
+                    {lbl.deltaText}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Tablet/Desktop Corner Trigger Legend (Top-right, isolated from controls) */}
         {heatmap.enabled && sortedTriggers.length > 0 && (
-          <div className="pointer-events-none rounded-lg border border-slate-300/90 bg-white/95 px-2.5 py-2 text-[11px] shadow-xs space-y-1">
+          <div className="hidden sm:block pointer-events-none absolute top-3 right-3 z-20 max-w-[210px] rounded-lg border border-slate-300/90 bg-white/95 px-2.5 py-2 text-[11px] shadow-xs space-y-1">
             <div className="font-semibold text-slate-800">
               {heatmap.mode === 'signed' ? 'Settlement / Heave' : 'Heatmap |Δ|'}
             </div>
@@ -1332,17 +1335,41 @@ export function Levelling3DViewer({
         )}
       </div>
 
-      {/* Collapsible Bottom Control Dock (Zero Viewport Occlusion) */}
-      <div
-        className={`absolute left-1/2 -translate-x-1/2 z-20 w-[min(940px,95%)] transition-transform duration-200 ${
-          dockCollapsed ? 'bottom-0 translate-y-[calc(100%-34px)]' : 'bottom-3'
-        }`}
-      >
-        <div className="flex justify-center">
+      {/* Mobile Compact Trigger Legend Strip (Below map so phone canvas stays 100% clear) */}
+      {heatmap.enabled && sortedTriggers.length > 0 && (
+        <div className="sm:hidden border-t border-slate-200 bg-slate-50/70 px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+          <span className="font-semibold text-slate-800">
+            {heatmap.mode === 'signed' ? 'Settlement / Heave:' : 'Heatmap |Δ|:'}
+          </span>
+          {sortedTriggers.map((t) => (
+            <div key={t.id} className="inline-flex items-center gap-1 text-slate-700">
+              <span
+                className="inline-block h-2.5 w-3 rounded-[2px] border border-slate-300 shrink-0"
+                style={{ backgroundColor: t.color }}
+              />
+              <span>{t.label}</span>
+              <span className="font-mono tabular-nums text-slate-500">
+                ≥{t.thresholdMm}mm
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Controls Bar Below Map (Zero Map Overlap on Phone, Tablet, and Desktop) */}
+      <div className="border-t border-slate-200 bg-slate-50/90">
+        <div className="flex items-center justify-between gap-2 px-3 py-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Layers className="w-3.5 h-3.5 text-sky-700 shrink-0" aria-hidden="true" />
+            <span className="text-xs font-semibold text-slate-700 truncate">
+              3D View &amp; Layer Controls
+            </span>
+          </div>
+
           <button
             type="button"
             onClick={() => setDockCollapsed((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-t-lg border border-b-0 border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-slate-700 shadow-xs hover:bg-slate-50"
+            className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
           >
             {dockCollapsed ? (
               <>
@@ -1358,260 +1385,263 @@ export function Levelling3DViewer({
           </button>
         </div>
 
-        <div className="rounded-xl border border-slate-300 bg-white/95 p-3 shadow-md space-y-2.5">
-          {/* Row 1: Camera Presets + Time / Epoch Scrubber */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1">
-              {(
-                [
-                  { id: 'top', label: 'Top Plan' },
-                  { id: 'iso', label: '3D Iso' },
-                  { id: 'south', label: 'Front' },
-                  { id: 'east', label: 'Side' },
-                ] as const
-              ).map((cam) => (
-                <button
-                  key={cam.id}
-                  type="button"
-                  onClick={() => applyCameraPreset(cam.id)}
-                  className="min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap"
-                >
-                  {cam.label}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => applyCameraPreset('top')}
-                title="Reset to Top Plan view"
-                className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-              >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-
-            {sortedSurveys.length > 0 && (
-              <div className="flex items-center gap-1.5 flex-1 min-w-[220px] max-w-md justify-end">
+        {!dockCollapsed && (
+          <div className="border-t border-slate-200 bg-white px-3 py-2.5 space-y-2.5">
+            {/* Row 1: Camera Presets + Time / Epoch Scrubber */}
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'top', label: 'Top Plan' },
+                    { id: 'iso', label: '3D Iso' },
+                    { id: 'south', label: 'Front' },
+                    { id: 'east', label: 'Side' },
+                  ] as const
+                ).map((cam) => (
+                  <button
+                    key={cam.id}
+                    type="button"
+                    onClick={() => applyCameraPreset(cam.id)}
+                    className="min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                  >
+                    {cam.label}
+                  </button>
+                ))}
                 <button
                   type="button"
-                  disabled={activeSurveyIdx <= 0}
-                  onClick={() =>
-                    activeSurveyIdx > 0 &&
-                    onSelectSurveyId(sortedSurveys[activeSurveyIdx - 1].id)
-                  }
-                  aria-label="Previous survey"
-                  className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                  onClick={() => applyCameraPreset('top')}
+                  title="Reset to Top Plan view"
+                  aria-label="Reset to Top Plan view"
+                  className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                 >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <input
-                  type="range"
-                  min={0}
-                  max={Math.max(0, sortedSurveys.length - 1)}
-                  value={Math.max(0, activeSurveyIdx)}
-                  onChange={(e) => {
-                    const s = sortedSurveys[Number(e.target.value)];
-                    if (s) onSelectSurveyId(s.id);
-                  }}
-                  aria-label="Survey epoch timeline"
-                  className="flex-1 accent-sky-600"
-                />
-                <button
-                  type="button"
-                  disabled={
-                    activeSurveyIdx < 0 ||
-                    activeSurveyIdx >= sortedSurveys.length - 1
-                  }
-                  onClick={() =>
-                    activeSurveyIdx >= 0 &&
-                    activeSurveyIdx < sortedSurveys.length - 1 &&
-                    onSelectSurveyId(sortedSurveys[activeSurveyIdx + 1].id)
-                  }
-                  aria-label="Next survey"
-                  className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                >
-                  <ChevronRight className="w-4 h-4" />
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               </div>
-            )}
-          </div>
 
-          {/* Row 2: Layer Toggles + Vertical Exaggeration */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 mr-1">
-                <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Layers:</span>
-              </span>
-              {backgroundMaps.length > 1 && onSelectBackgroundMapId ? (
-                <div className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 p-0.5 gap-0.5">
+              {sortedSurveys.length > 0 && (
+                <div className="flex items-center gap-1.5 w-full sm:w-auto sm:flex-1 sm:min-w-[200px] sm:max-w-md">
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowBgMapLayer(false);
-                      onSelectBackgroundMapId(null);
-                    }}
-                    className={`min-h-[28px] rounded px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                      !showBgMapLayer || activeBackgroundMapId === null
-                        ? 'bg-slate-800 text-white'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                    disabled={activeSurveyIdx <= 0}
+                    onClick={() =>
+                      activeSurveyIdx > 0 &&
+                      onSelectSurveyId(sortedSurveys[activeSurveyIdx - 1].id)
+                    }
+                    aria-label="Previous survey"
+                    className="min-h-[34px] min-w-[34px] shrink-0 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                   >
-                    No BG
+                    <ChevronLeft className="w-4 h-4" />
                   </button>
-                  {backgroundMaps.map((bm, idx) => {
-                    const bmId = bm.id || `bg-${idx}`;
-                    const isSelectedBg =
-                      showBgMapLayer &&
-                      activeBackgroundMapId !== null &&
-                      (backgroundMap?.id === bmId ||
-                        activeBackgroundMapId === bmId ||
-                        (!activeBackgroundMapId && idx === 0));
-                    return (
-                      <button
-                        key={bmId}
-                        type="button"
-                        onClick={() => {
-                          setShowBgMapLayer(true);
-                          onSelectBackgroundMapId(bmId);
-                        }}
-                        title={bm.fileName}
-                        className={`min-h-[28px] max-w-[130px] truncate rounded px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                          isSelectedBg
-                            ? 'bg-sky-600 text-white'
-                            : 'text-slate-700 hover:bg-white'
-                        }`}
-                      >
-                        {bm.name || bm.fileName}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                backgroundMap?.dataUrl && (
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(0, sortedSurveys.length - 1)}
+                    value={Math.max(0, activeSurveyIdx)}
+                    onChange={(e) => {
+                      const s = sortedSurveys[Number(e.target.value)];
+                      if (s) onSelectSurveyId(s.id);
+                    }}
+                    aria-label="Survey epoch timeline"
+                    className="flex-1 min-w-0 accent-sky-600"
+                  />
                   <button
                     type="button"
-                    onClick={() => setShowBgMapLayer((v) => !v)}
-                    className={`min-h-[32px] rounded-md border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                      showBgMapLayer
+                    disabled={
+                      activeSurveyIdx < 0 ||
+                      activeSurveyIdx >= sortedSurveys.length - 1
+                    }
+                    onClick={() =>
+                      activeSurveyIdx >= 0 &&
+                      activeSurveyIdx < sortedSurveys.length - 1 &&
+                      onSelectSurveyId(sortedSurveys[activeSurveyIdx + 1].id)
+                    }
+                    aria-label="Next survey"
+                    className="min-h-[34px] min-w-[34px] shrink-0 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Row 2: Layer Toggles + Vertical Exaggeration */}
+            <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-2.5 pt-2 border-t border-slate-200">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 mr-0.5">
+                  <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Layers:</span>
+                </span>
+                {backgroundMaps.length > 1 && onSelectBackgroundMapId ? (
+                  <div className="flex flex-wrap items-center rounded-md border border-slate-200 bg-slate-50 p-0.5 gap-1 max-w-full">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBgMapLayer(false);
+                        onSelectBackgroundMapId(null);
+                      }}
+                      className={`min-h-[28px] rounded px-2 text-xs font-semibold transition-colors ${
+                        !showBgMapLayer || activeBackgroundMapId === null
+                          ? 'bg-slate-800 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      No BG
+                    </button>
+                    {backgroundMaps.map((bm, idx) => {
+                      const bmId = bm.id || `bg-${idx}`;
+                      const isSelectedBg =
+                        showBgMapLayer &&
+                        activeBackgroundMapId !== null &&
+                        (backgroundMap?.id === bmId ||
+                          activeBackgroundMapId === bmId ||
+                          (!activeBackgroundMapId && idx === 0));
+                      return (
+                        <button
+                          key={bmId}
+                          type="button"
+                          onClick={() => {
+                            setShowBgMapLayer(true);
+                            onSelectBackgroundMapId(bmId);
+                          }}
+                          title={bm.fileName}
+                          className={`min-h-[28px] max-w-[140px] truncate rounded px-2 text-xs font-semibold transition-colors ${
+                            isSelectedBg
+                              ? 'bg-sky-600 text-white'
+                              : 'text-slate-700 hover:bg-white'
+                          }`}
+                        >
+                          {bm.name || bm.fileName}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  backgroundMap?.dataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setShowBgMapLayer((v) => !v)}
+                      className={`min-h-[32px] rounded-md border px-2.5 text-xs font-semibold transition-colors ${
+                        showBgMapLayer
+                          ? 'border-sky-600 bg-sky-50 text-sky-900'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      BG Map
+                    </button>
+                  )
+                )}
+                {(
+                  [
+                    {
+                      label: 'Heatmap',
+                      active: heatmap.enabled,
+                      onClick: () =>
+                        onChangeViewSetting({ heatmapEnabled: !heatmap.enabled }),
+                    },
+                    {
+                      label: '3D Ground',
+                      active: show3dSurface,
+                      onClick: () =>
+                        onChangeViewSetting({ show3dSurface: !show3dSurface }),
+                    },
+                    {
+                      label: 'Zero Plane',
+                      active: showZeroPlane,
+                      onClick: () =>
+                        onChangeViewSetting({ showZeroPlane: !showZeroPlane }),
+                    },
+                    {
+                      label: 'Mesh Lines',
+                      active: showWireframe,
+                      onClick: () =>
+                        onChangeViewSetting({ showWireframe: !showWireframe }),
+                    },
+                    {
+                      label: 'Labels',
+                      active: showPointLabels,
+                      onClick: () =>
+                        onChangeViewSetting({ showPointLabels: !showPointLabels }),
+                    },
+                  ] as const
+                ).map((btn) => (
+                  <button
+                    key={btn.label}
+                    type="button"
+                    onClick={btn.onClick}
+                    className={`min-h-[32px] rounded-md border px-2.5 text-xs font-semibold transition-colors ${
+                      btn.active
                         ? 'border-sky-600 bg-sky-50 text-sky-900'
                         : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                     }`}
                   >
-                    BG Map
+                    {btn.label}
                   </button>
-                )
-              )}
-              {(
-                [
-                  {
-                    label: 'Heatmap',
-                    active: heatmap.enabled,
-                    onClick: () =>
-                      onChangeViewSetting({ heatmapEnabled: !heatmap.enabled }),
-                  },
-                  {
-                    label: '3D Ground',
-                    active: show3dSurface,
-                    onClick: () =>
-                      onChangeViewSetting({ show3dSurface: !show3dSurface }),
-                  },
-                  {
-                    label: 'Zero Plane',
-                    active: showZeroPlane,
-                    onClick: () =>
-                      onChangeViewSetting({ showZeroPlane: !showZeroPlane }),
-                  },
-                  {
-                    label: 'Mesh Lines',
-                    active: showWireframe,
-                    onClick: () =>
-                      onChangeViewSetting({ showWireframe: !showWireframe }),
-                  },
-                  {
-                    label: 'Labels',
-                    active: showPointLabels,
-                    onClick: () =>
-                      onChangeViewSetting({ showPointLabels: !showPointLabels }),
-                  },
-                ] as const
-              ).map((btn) => (
-                <button
-                  key={btn.label}
-                  type="button"
-                  onClick={btn.onClick}
-                  className={`min-h-[32px] rounded-md border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                    btn.active
-                      ? 'border-sky-600 bg-sky-50 text-sky-900'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  {btn.label}
-                </button>
-              ))}
-            </div>
+                ))}
+              </div>
 
-            <div className="flex flex-wrap items-center gap-3 text-xs">
-              {show3dSurface && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                {show3dSurface && (
+                  <div className="flex items-center gap-1.5">
+                    <label
+                      htmlFor="levelling-surf-opacity"
+                      className="font-medium text-slate-600"
+                    >
+                      Ground{' '}
+                      {Math.round(
+                        (surfaceOpacity ?? (backgroundMap?.dataUrl ? 0.56 : 0.88)) *
+                          100
+                      )}
+                      %:
+                    </label>
+                    <input
+                      id="levelling-surf-opacity"
+                      type="range"
+                      min={20}
+                      max={95}
+                      value={Math.round(
+                        (surfaceOpacity ?? (backgroundMap?.dataUrl ? 0.56 : 0.88)) *
+                          100
+                      )}
+                      onChange={(e) =>
+                        onChangeViewSetting({
+                          surfaceOpacity: Number(e.target.value) / 100,
+                        })
+                      }
+                      className="w-20 accent-sky-600"
+                    />
+                  </div>
+                )}
+
                 <div className="flex items-center gap-1.5">
                   <label
-                    htmlFor="levelling-surf-opacity"
-                    className="font-medium text-slate-600 whitespace-nowrap"
+                    htmlFor="levelling-exag-select"
+                    className="font-medium text-slate-600"
                   >
-                    Ground{' '}
-                    {Math.round(
-                      (surfaceOpacity ?? (backgroundMap?.dataUrl ? 0.56 : 0.88)) *
-                        100
-                    )}
-                    %:
+                    Vertical:
                   </label>
-                  <input
-                    id="levelling-surf-opacity"
-                    type="range"
-                    min={20}
-                    max={95}
-                    value={Math.round(
-                      (surfaceOpacity ?? (backgroundMap?.dataUrl ? 0.56 : 0.88)) *
-                        100
-                    )}
+                  <select
+                    id="levelling-exag-select"
+                    value={verticalExaggeration}
                     onChange={(e) =>
                       onChangeViewSetting({
-                        surfaceOpacity: Number(e.target.value) / 100,
+                        verticalExaggeration: Number(e.target.value),
                       })
                     }
-                    className="w-16 accent-sky-600"
-                  />
+                    className="min-h-[32px] rounded-md border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900"
+                  >
+                    <option value={25}>×25</option>
+                    <option value={50}>×50</option>
+                    <option value={100}>×100</option>
+                    <option value={150}>×150</option>
+                    <option value={200}>×200</option>
+                    <option value={400}>×400</option>
+                    <option value={750}>×750</option>
+                  </select>
                 </div>
-              )}
-
-              <div className="flex items-center gap-1.5">
-                <label
-                  htmlFor="levelling-exag-select"
-                  className="font-medium text-slate-600 whitespace-nowrap"
-                >
-                  Vertical:
-                </label>
-                <select
-                  id="levelling-exag-select"
-                  value={verticalExaggeration}
-                  onChange={(e) =>
-                    onChangeViewSetting({
-                      verticalExaggeration: Number(e.target.value),
-                    })
-                  }
-                  className="min-h-[32px] rounded-md border border-slate-300 bg-white px-2 font-mono text-xs text-slate-900"
-                >
-                  <option value={25}>×25</option>
-                  <option value={50}>×50</option>
-                  <option value={100}>×100</option>
-                  <option value={150}>×150</option>
-                  <option value={200}>×200</option>
-                  <option value={400}>×400</option>
-                  <option value={750}>×750</option>
-                </select>
               </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

@@ -18,6 +18,7 @@ import {
   LineChart,
   MapPin,
   Pencil,
+  Play,
   Plus,
   RotateCcw,
   Sparkles,
@@ -63,6 +64,7 @@ import {
 import { BackgroundMapAlignerModal } from './BackgroundMapAlignerModal';
 import { Levelling3DViewer } from './Levelling3DViewer';
 import { LevellingGraphsView } from './LevellingGraphsView';
+import { LevellingSurveyRunPanel } from './LevellingSurveyRunPanel';
 
 interface LevellingViewProps {
   project: Project;
@@ -163,12 +165,9 @@ export function LevellingView({
   const [lineEndN, setLineEndN] = useState('');
   const [lineColor, setLineColor] = useState('#0F172A');
 
-  // Manual Survey Epoch entry
-  const [showManualSurvey, setShowManualSurvey] = useState(false);
-  const [manualSurveyLabel, setManualSurveyLabel] = useState('');
-  const [manualSurveyTs, setManualSurveyTs] = useState(() => toLocalDateTimeInputValue());
-  const [manualSurveyOperator, setManualSurveyOperator] = useState('');
-  const [manualSurveyValues, setManualSurveyValues] = useState<Record<string, string>>({});
+  // Live Field Survey Run state
+  const [surveyRunOpen, setSurveyRunOpen] = useState(false);
+  const [surveyRunResumeId, setSurveyRunResumeId] = useState<string | null>(null);
 
   // Custom new trigger form
   const [newTrigLabel, setNewTrigLabel] = useState('');
@@ -292,6 +291,8 @@ export function LevellingView({
     setPendingMapFile(null);
     setReplaceTargetMapId(null);
     setAlignerOpen(false);
+    setSurveyRunOpen(false);
+    setSurveyRunResumeId(null);
     last3dSnapshotRef.current = null;
     setEditingMapId(activeBgMap?.id ?? savedBgMaps[0]?.id ?? null);
     // Reset selection state only when switching active project
@@ -822,44 +823,24 @@ export function LevellingView({
     onNotify(`Added site line "${newLine.label}"`);
   };
 
-  const handleSaveManualSurvey = (e: React.FormEvent) => {
-    e.preventDefault();
-    const levelsByPointId: Record<string, number | null> = {};
-    let count = 0;
-    for (const pt of data.points) {
-      const raw = manualSurveyValues[pt.pointId];
-      if (raw !== undefined && raw.trim() !== '') {
-        const val = Number(raw.replace(',', '.'));
-        if (Number.isFinite(val)) {
-          levelsByPointId[pt.pointId] = roundPrecision(val, 5);
-          count++;
-        }
-      }
-    }
-    if (count === 0) {
-      onNotify('Enter at least one level measurement before saving.');
-      return;
-    }
-    const epoch: LevellingSurveyEpoch = {
-      id: `lvs-${Date.now()}`,
-      timestamp: manualSurveyTs || toLocalDateTimeInputValue(),
-      label: manualSurveyLabel.trim() || 'Manual Field Survey',
-      operator: manualSurveyOperator.trim() || undefined,
-      levelsByPointId,
-    };
+  const openSurveyRun = (resumeEpochId: string | null = null) => {
+    setSurveyRunResumeId(resumeEpochId);
+    setSurveyRunOpen(true);
+  };
+
+  const handleSaveSurveyRunEpoch = (epoch: LevellingSurveyEpoch) => {
     updateData((prev) => {
-      const sorted = sortSurveysChronologically([...prev.surveys, epoch]);
+      const exists = prev.surveys.some((s) => s.id === epoch.id);
+      const nextSurveys = exists
+        ? prev.surveys.map((s) => (s.id === epoch.id ? epoch : s))
+        : [...prev.surveys, epoch];
+      const sorted = sortSurveysChronologically(nextSurveys);
       return {
         ...prev,
         surveys: sorted,
         baselineSurveyId: prev.baselineSurveyId ?? sorted[0]?.id,
       };
     });
-    setSelectedSurveyId(epoch.id);
-    setShowManualSurvey(false);
-    setManualSurveyLabel('');
-    setManualSurveyValues({});
-    onNotify(`Saved manual survey with ${count} point levels`);
   };
 
   const updateHeatmap = (updater: (hm: LevellingHeatmapConfig) => LevellingHeatmapConfig) => {
@@ -1021,23 +1002,23 @@ export function LevellingView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2">
           <button
             type="button"
             onClick={() => coordInputRef.current?.click()}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs sm:text-sm font-semibold text-slate-800 hover:bg-slate-50"
+            className="inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs sm:text-sm font-semibold text-slate-800 hover:bg-slate-50"
           >
-            <FileUp className="w-4 h-4 text-sky-700" />
-            <span>Upload Coordinates</span>
+            <FileUp className="w-4 h-4 shrink-0 text-sky-700" />
+            <span className="truncate">Upload Coordinates</span>
           </button>
 
           <button
             type="button"
             onClick={() => levelInputRef.current?.click()}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 text-xs sm:text-sm font-semibold text-white hover:bg-sky-700"
+            className="inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-3 text-xs sm:text-sm font-semibold text-white hover:bg-sky-700"
           >
-            <FileSpreadsheet className="w-4 h-4" />
-            <span>Upload Levels</span>
+            <FileSpreadsheet className="w-4 h-4 shrink-0" />
+            <span className="truncate">Upload Levels</span>
           </button>
 
           <button
@@ -1051,9 +1032,9 @@ export function LevellingView({
               onNotify(res.message);
             }}
             disabled={data.points.length === 0}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs sm:text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-45"
+            className="inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs sm:text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-45"
           >
-            <Download className="w-4 h-4" />
+            <Download className="w-4 h-4 shrink-0" />
             <span>Excel</span>
           </button>
 
@@ -1061,9 +1042,9 @@ export function LevellingView({
             type="button"
             onClick={handleExportPdf}
             disabled={data.points.length === 0}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs sm:text-sm font-semibold text-white hover:bg-slate-800 disabled:bg-slate-300"
+            className="inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 text-xs sm:text-sm font-semibold text-white hover:bg-slate-800 disabled:bg-slate-300"
           >
-            <FileDown className="w-4 h-4" />
+            <FileDown className="w-4 h-4 shrink-0" />
             <span>PDF Report</span>
           </button>
         </div>
@@ -1071,7 +1052,7 @@ export function LevellingView({
 
       {/* Direct Levelling Project Bar: Switch, + New Project, Clear Levelling, Delete Project */}
       <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500 shrink-0">
               Project:
@@ -1085,7 +1066,7 @@ export function LevellingView({
                 setConfirmClearLevelling(false);
                 setShowMoveProjPanel(false);
               }}
-              className="min-h-[38px] max-w-xs rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900 focus:border-sky-600 focus:outline-none"
+              className="min-h-[38px] w-full sm:w-auto sm:max-w-xs min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900 focus:border-sky-600 focus:outline-none"
             >
               {projects.map((p) => {
                 const ptCount = p.levellingData?.points.length ?? 0;
@@ -1104,7 +1085,7 @@ export function LevellingView({
                 setConfirmDeleteProj(false);
                 setShowMoveProjPanel(false);
               }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 text-xs sm:text-sm font-semibold text-sky-900 hover:bg-sky-100"
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 text-xs sm:text-sm font-semibold text-sky-900 hover:bg-sky-100"
             >
               <FolderPlus className="w-4 h-4 text-sky-700" />
               <span>New Project</span>
@@ -1432,7 +1413,7 @@ export function LevellingView({
       </div>
 
       {/* ALWAYS-VISIBLE Sub-Tabs (works even on brand-new 0-point projects!) */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-xl border border-slate-200 bg-white p-1">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-1.5 rounded-xl border border-slate-200 bg-white p-1.5">
         {(
           [
             { id: 'view3d', label: '3D Site & Ground', icon: Box },
@@ -1447,18 +1428,36 @@ export function LevellingView({
               key={tab.id}
               type="button"
               onClick={() => switchLevellingTab(tab.id)}
-              className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg px-2.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+              className={`inline-flex min-h-[44px] w-full min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-center text-xs sm:text-sm leading-tight font-semibold transition-colors ${
                 activeTab === tab.id
                   ? 'bg-sky-50 text-sky-900 border border-sky-200'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 border border-transparent'
               }`}
             >
               <Icon className="w-4 h-4 shrink-0" />
-              <span>{tab.label}</span>
+              <span className="break-words">{tab.label}</span>
             </button>
           );
         })}
       </div>
+
+      {/* Live Field Survey Run Panel (accessible alongside 3D view & tables) */}
+      {surveyRunOpen && (
+        <LevellingSurveyRunPanel
+          data={data}
+          sortedSurveys={sortedSurveys}
+          initialResumeEpochId={surveyRunResumeId}
+          selectedPointId={selectedPointId}
+          onSelectPointId={setSelectedPointId}
+          onSelectSurveyId={setSelectedSurveyId}
+          onSaveRunEpoch={handleSaveSurveyRunEpoch}
+          onClose={() => {
+            setSurveyRunOpen(false);
+            setSurveyRunResumeId(null);
+          }}
+          onNotify={onNotify}
+        />
+      )}
 
       {/* TAB 1: 3D SITE SKETCH & GROUND PRESENTATION */}
       {activeTab === 'view3d' && (
@@ -1559,13 +1558,13 @@ export function LevellingView({
                   <span>Connect Set Lines</span>
                 </label>
 
-                <div className="ml-auto flex flex-wrap items-center gap-2">
+                <div className="w-full md:w-auto md:ml-auto flex flex-wrap items-center gap-2">
                   {sortedSurveys.length > 0 && (
                     <select
                       aria-label="Select survey epoch"
                       value={effectiveSelectedSurveyId}
                       onChange={(e) => setSelectedSurveyId(e.target.value)}
-                      className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-mono text-slate-800"
+                      className="min-h-[34px] w-full sm:w-auto max-w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-mono text-slate-800"
                     >
                       {sortedSurveys.map((s) => (
                         <option key={s.id} value={s.id}>
@@ -1575,6 +1574,22 @@ export function LevellingView({
                       ))}
                     </select>
                   )}
+
+                  <button
+                    type="button"
+                    disabled={data.points.length === 0}
+                    onClick={() =>
+                      surveyRunOpen ? setSurveyRunOpen(false) : openSurveyRun(null)
+                    }
+                    className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors disabled:opacity-45 ${
+                      surveyRunOpen
+                        ? 'border border-sky-600 bg-sky-600 text-white hover:bg-sky-700'
+                        : 'border border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                    }`}
+                  >
+                    <Play className="w-3 h-3" aria-hidden="true" />
+                    <span>{surveyRunOpen ? 'Hide Survey Run' : 'Field Survey Run'}</span>
+                  </button>
 
                   <button
                     type="button"
@@ -1903,112 +1918,19 @@ export function LevellingView({
                 <button
                   type="button"
                   disabled={data.points.length === 0}
-                  onClick={() => {
-                    const initVals: Record<string, string> = {};
-                    for (const r of computed.rows) {
-                      const fallback = r.currentLevelM ?? r.baselineLevelM;
-                      initVals[r.point.pointId] =
-                        fallback !== null ? fallback.toFixed(4) : '';
-                    }
-                    setManualSurveyValues(initVals);
-                    setManualSurveyTs(toLocalDateTimeInputValue());
-                    setShowManualSurvey((v) => !v);
-                  }}
+                  onClick={() => openSurveyRun(null)}
                   className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-sky-600 px-3 text-xs font-semibold text-white hover:bg-sky-700 disabled:bg-slate-300"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Log Manual Survey</span>
+                  <Play className="w-3.5 h-3.5" />
+                  <span>Start Field Survey Run</span>
                 </button>
               </div>
             </div>
 
-            {showManualSurvey && data.points.length > 0 && (
-              <form
-                onSubmit={handleSaveManualSurvey}
-                className="rounded-xl border border-sky-200 bg-sky-50/40 p-3.5 space-y-3"
-              >
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Survey Date &amp; Time
-                    </label>
-                    <input
-                      type="datetime-local"
-                      value={manualSurveyTs}
-                      onChange={(e) => setManualSurveyTs(e.target.value)}
-                      required
-                      className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Label / Stage
-                    </label>
-                    <input
-                      type="text"
-                      value={manualSurveyLabel}
-                      onChange={(e) => setManualSurveyLabel(e.target.value)}
-                      placeholder="e.g. Week 4 Survey"
-                      className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Surveyor (optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={manualSurveyOperator}
-                      onChange={(e) => setManualSurveyOperator(e.target.value)}
-                      placeholder="Name"
-                      className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
-                    />
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2 max-h-56 overflow-y-auto pr-1">
-                  {data.points.map((pt) => (
-                    <div key={pt.id}>
-                      <label className="block text-[11px] font-mono font-bold text-slate-700 mb-0.5 truncate">
-                        {pt.pointId}
-                      </label>
-                      <input
-                        type="number"
-                        step="any"
-                        value={manualSurveyValues[pt.pointId] ?? ''}
-                        onChange={(e) =>
-                          setManualSurveyValues((prev) => ({
-                            ...prev,
-                            [pt.pointId]: e.target.value,
-                          }))
-                        }
-                        placeholder="Level (m)"
-                        className="w-full min-h-[34px] rounded-md border border-slate-300 bg-white px-2 text-xs font-mono"
-                      />
-                    </div>
-                  ))}
-                </div>
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowManualSurvey(false)}
-                    className="min-h-[36px] px-3 text-xs font-semibold text-slate-600"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="min-h-[36px] rounded-lg bg-sky-600 px-4 text-xs font-semibold text-white hover:bg-sky-700"
-                  >
-                    Save Survey Levels
-                  </button>
-                </div>
-              </form>
-            )}
-
             {sortedSurveys.length === 0 ? (
               <p className="text-xs text-slate-500">
-                No survey level epochs logged yet. Upload levels or click &ldquo;Log Manual
-                Survey&rdquo; after adding points.
+                No survey level epochs logged yet. Upload levels or click &ldquo;Start
+                Field Survey Run&rdquo; after adding points.
               </p>
             ) : (
               <div className="flex flex-wrap gap-2">
@@ -2034,9 +1956,18 @@ export function LevellingView({
                           {formatDateTimeShort(ep.timestamp)}
                         </div>
                         <div className="text-[11px] text-slate-600">
-                          {ep.label || 'Survey'} · {count} pts
+                          {ep.label || 'Survey'} · {count}/{data.points.length} pts
                           {isBase ? ' · Baseline' : ''}
                         </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openSurveyRun(ep.id)}
+                        title="Continue or edit readings in this survey run"
+                        className="rounded-md border border-sky-300 bg-white px-2 py-1 text-[11px] font-semibold text-sky-800 hover:bg-sky-100"
+                      >
+                        Continue
                       </button>
 
                       {!isBase && (
@@ -2808,12 +2739,12 @@ export function LevellingView({
               </label>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto rounded-lg border border-slate-200 bg-slate-50 p-0.5 gap-0.5">
                 <button
                   type="button"
                   onClick={() => updateHeatmap((hm) => ({ ...hm, mode: 'abs' }))}
-                  className={`min-h-[34px] rounded-md px-3 text-xs font-semibold ${
+                  className={`min-h-[36px] rounded-md px-2.5 py-1 text-center text-xs leading-tight font-semibold ${
                     data.heatmap.mode === 'abs'
                       ? 'bg-sky-600 text-white'
                       : 'text-slate-600 hover:text-slate-900'
@@ -2824,7 +2755,7 @@ export function LevellingView({
                 <button
                   type="button"
                   onClick={() => updateHeatmap((hm) => ({ ...hm, mode: 'signed' }))}
-                  className={`min-h-[34px] rounded-md px-3 text-xs font-semibold ${
+                  className={`min-h-[36px] rounded-md px-2.5 py-1 text-center text-xs leading-tight font-semibold ${
                     data.heatmap.mode === 'signed'
                       ? 'bg-sky-600 text-white'
                       : 'text-slate-600 hover:text-slate-900'

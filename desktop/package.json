@@ -1,7 +1,7 @@
 {
   "name": "geotechnical-installation-tool-desktop",
   "productName": "Geotechnical Installation Tool",
-  "version": "1.21.0",
+  "version": "1.22.0",
   "author": "Geotechnical Installation Tool",
   "description": "Windows desktop edition of Geotechnical Installation Tool with offline storage, native file saving, and automated updates.",
   "private": true,

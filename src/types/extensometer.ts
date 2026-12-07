@@ -507,6 +507,70 @@ export interface LevellingProjectData {
   showPointLabels: boolean;
 }
 
+export interface Survey3dSetup {
+  id: string;
+  name: string;
+  easting: number;
+  northing: number;
+  elevation?: number | null;
+  color: string;
+  notes?: string;
+}
+
+export interface Survey3dPoint {
+  id: string;
+  pointId: string;
+  setName: string;
+  /** Setup IDs that read this prism/point */
+  assignedSetupIds?: string[];
+  baseEasting: number | null;
+  baseNorthing: number | null;
+  baseElevation: number | null;
+  notes?: string;
+}
+
+export interface Survey3dCoordValue {
+  easting: number;
+  northing: number;
+  elevation: number;
+}
+
+export interface Survey3dEpoch {
+  id: string;
+  timestamp: string;
+  label?: string;
+  operator?: string;
+  setupId?: string;
+  coordsByPointId: Record<string, Survey3dCoordValue | null>;
+  notes?: string;
+}
+
+export interface Survey3dSketch {
+  id: string;
+  name: string;
+  fileName: string;
+  dataUrl: string;
+  widthPx: number;
+  heightPx: number;
+  sizeKb: number;
+  surveyDate?: string;
+  uploadedAt: string;
+  notes?: string;
+}
+
+export interface ProjectSurvey3dData {
+  setups: Survey3dSetup[];
+  points: Survey3dPoint[];
+  surveys: Survey3dEpoch[];
+  sketches: Survey3dSketch[];
+  activeSketchId?: string | null;
+  baselineSurveyId?: string;
+  showPointIds: boolean;
+  showSetupIds: boolean;
+  showSightLines: boolean;
+  triggers: LevellingTriggerLevel[];
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -517,6 +581,7 @@ export interface Project {
   shiftReports?: ShiftReport[];
   tellTaleCrackMeters?: TellTaleCrackMeter[];
   levellingData?: LevellingProjectData;
+  survey3dData?: ProjectSurvey3dData;
 }
 
 export interface AppDatabase {
@@ -551,6 +616,6 @@ export type InstallationSubView = 'schematic' | 'grout' | 'diary';
 
 export type CrackMeterSubView = 'tell_tale';
 
-export type ManualMonitoringSubView = 'levelling';
+export type ManualMonitoringSubView = 'levelling' | 'surveys_3d';
 
 export type AppView = 'readings' | 'profile' | 'graphs' | 'import';

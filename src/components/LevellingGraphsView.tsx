@@ -486,8 +486,8 @@ export function LevellingGraphsView({
       <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           {/* Metric Segmented Switch */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+            <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto rounded-lg border border-slate-200 bg-slate-50 p-0.5 gap-0.5">
               {(
                 [
                   { id: 'delta_base', label: 'Δ vs Baseline (mm)' },
@@ -499,7 +499,7 @@ export function LevellingGraphsView({
                   key={m.id}
                   type="button"
                   onClick={() => setMetricMode(m.id)}
-                  className={`min-h-[36px] rounded-md px-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+                  className={`min-h-[38px] rounded-md px-2 sm:px-3 py-1 text-center text-[11px] sm:text-xs leading-tight font-semibold transition-colors ${
                     metricMode === m.id
                       ? 'bg-sky-600 text-white shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'

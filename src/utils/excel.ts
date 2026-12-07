@@ -10,12 +10,17 @@ import {
   VwpInstallationData,
   VwpSensorEntry,
   LevellingProjectData,
+  ProjectSurvey3dData,
 } from '../types/extensometer';
 import {
   computeSurveyDisplacements,
   evaluateDisplacementColor,
   getPointLevelFromSurvey,
 } from './levellingUtils';
+import {
+  computeSurvey3dDisplacements,
+  getPointCoordFromEpoch,
+} from './survey3dUtils';
 import {
   computeGroutSummary,
   computePointDelta,
@@ -1987,6 +1992,293 @@ export async function exportLevellingToExcel(
     projectId: project.id,
     projectName: project.name,
     boreholeName: 'Levelling',
+  });
+}
+
+export async function downloadSurvey3dCoordinatesTemplateExcel(): Promise<ExportResult> {
+  const wb = XLSX.utils.book_new();
+  const rows: ExcelCell[][] = [
+    ['Point ID', 'Set', 'Setup', 'Easting (m)', 'Northing (m)', 'Elevation (m)', 'Notes'],
+    ['MP-01', 'North Wall', 'STN-01', 532402.0, 181928.0, 25.412, 'Prism on top capping'],
+    ['MP-02', 'North Wall', 'STN-01', 532412.0, 181928.0, 25.425, ''],
+    ['MP-03', 'North Wall', 'STN-01, STN-02', 532422.0, 181928.0, 25.398, 'Read from both setups'],
+    ['MP-05', 'East Pile Cap', 'STN-02', 532434.0, 181916.0, 24.85, ''],
+  ];
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [
+    { wch: 12 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 26 },
+  ];
+  XLSX.utils.book_append_sheet(wb, ws, '3D Prism Points');
+
+  return saveOrShareFile(
+    workbookToUint8Array(wb),
+    '3D_Surveys_Points_Template.xlsx',
+    XLSX_MIME,
+    { category: 'excel', skipArchive: true }
+  );
+}
+
+export async function downloadSurvey3dEpochsTemplateExcel(
+  points: ProjectSurvey3dData['points'] = []
+): Promise<ExportResult> {
+  const wb = XLSX.utils.book_new();
+  const samplePts =
+    points.length > 0
+      ? points.map((p) => ({
+          id: p.pointId,
+          e: p.baseEasting ?? 532400.0,
+          n: p.baseNorthing ?? 181900.0,
+          z: p.baseElevation ?? 25.0,
+        }))
+      : [
+          { id: 'MP-01', e: 532402.0, n: 181928.0, z: 25.412 },
+          { id: 'MP-02', e: 532412.0, n: 181928.0, z: 25.425 },
+          { id: 'MP-03', e: 532422.0, n: 181928.0, z: 25.398 },
+        ];
+
+  const singleRows: ExcelCell[][] = [
+    ['Point ID', 'Easting (m)', 'Northing (m)', 'Elevation (m)'],
+    ...samplePts.map((p) => [p.id, p.e, p.n, p.z]),
+  ];
+  const wsSingle = XLSX.utils.aoa_to_sheet(singleRows);
+  wsSingle['!cols'] = [{ wch: 14 }, { wch: 16 }, { wch: 16 }, { wch: 16 }];
+  XLSX.utils.book_append_sheet(wb, wsSingle, 'Single 3D Survey');
+
+  const longRows: ExcelCell[][] = [
+    ['Point ID', 'Date', 'Easting (m)', 'Northing (m)', 'Elevation (m)'],
+    ...samplePts.map((p) => [p.id, '2026-11-01', p.e, p.n, p.z]),
+    ...samplePts.map((p) => [
+      p.id,
+      '2026-11-08',
+      roundPrecision(p.e + 0.002, 4),
+      roundPrecision(p.n - 0.003, 4),
+      roundPrecision(p.z - 0.002, 4),
+    ]),
+  ];
+  const wsLong = XLSX.utils.aoa_to_sheet(longRows);
+  wsLong['!cols'] = [{ wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 16 }, { wch: 16 }];
+  XLSX.utils.book_append_sheet(wb, wsLong, 'Previous Sets (Multi-Date)');
+
+  return saveOrShareFile(
+    workbookToUint8Array(wb),
+    '3D_Surveys_Sets_Template.xlsx',
+    XLSX_MIME,
+    { category: 'excel', skipArchive: true }
+  );
+}
+
+export async function exportSurvey3dToExcel(
+  project: Project,
+  survey3d: ProjectSurvey3dData,
+  scope: 'recent' | 'all' = 'all',
+  selectedSurveyId?: string
+): Promise<ExportResult> {
+  const wb = XLSX.utils.book_new();
+  const computed = computeSurvey3dDisplacements(survey3d, selectedSurveyId);
+  const { sortedSurveys, targetSurvey, baselineSurvey, previousSurvey, rows } = computed;
+  const setupMap = new Map(survey3d.setups.map((s) => [s.id, s.name]));
+
+  const epochsToExport =
+    scope === 'recent'
+      ? sortedSurveys.filter(
+          (s) =>
+            s.id === baselineSurvey?.id ||
+            s.id === previousSurvey?.id ||
+            s.id === targetSurvey?.id
+        )
+      : sortedSurveys;
+
+  const overviewRows: ExcelCell[][] = [
+    ['Manual Monitoring — 3D Surveys Export'],
+    ['Project', project.name],
+    ['Client', project.client || ''],
+    ['Export Scope', scope === 'recent' ? 'Recent / Active Survey' : 'All Survey Epochs'],
+    ['Exported', new Date().toLocaleString()],
+    ['Total Prism Points', survey3d.points.length],
+    ['Total Survey Epochs', sortedSurveys.length],
+    [
+      'Baseline Survey',
+      baselineSurvey
+        ? `${formatDateTimeShort(baselineSurvey.timestamp)}${
+            baselineSurvey.label ? ` (${baselineSurvey.label})` : ''
+          }`
+        : 'Base Coordinates',
+    ],
+    [
+      'Active / Latest Survey',
+      targetSurvey
+        ? `${formatDateTimeShort(targetSurvey.timestamp)}${
+            targetSurvey.label ? ` (${targetSurvey.label})` : ''
+          }`
+        : 'None',
+    ],
+    [],
+    ['Total Station Setups'],
+    ['Setup Name', 'Easting (m)', 'Northing (m)', 'Elevation (m)', 'Notes'],
+    ...survey3d.setups.map((st) => [
+      st.name,
+      st.easting,
+      st.northing,
+      st.elevation ?? null,
+      st.notes || '',
+    ]),
+    [],
+    ['Configured Movement Triggers'],
+    ['Label', 'Threshold (mm)', 'Colour Hex'],
+    ...survey3d.triggers.map((t) => [t.label, t.thresholdMm, t.color]),
+  ];
+
+  const wsOverview = XLSX.utils.aoa_to_sheet(overviewRows);
+  wsOverview['!cols'] = [{ wch: 28 }, { wch: 22 }, { wch: 16 }, { wch: 16 }, { wch: 26 }];
+  XLSX.utils.book_append_sheet(wb, wsOverview, 'Overview & Setups');
+
+  const summaryRows: ExcelCell[][] = [
+    [
+      'Point ID',
+      'Set',
+      'Assigned Setup(s)',
+      'Base E (m)',
+      'Base N (m)',
+      'Base Elev (m)',
+      'Current E (m)',
+      'Current N (m)',
+      'Current Elev (m)',
+      'ΔE vs Base (mm)',
+      'ΔN vs Base (mm)',
+      'ΔElev vs Base (mm)',
+      '3D Vector (mm)',
+      'ΔE vs Prev (mm)',
+      'ΔN vs Prev (mm)',
+      'ΔElev vs Prev (mm)',
+      'Status',
+    ],
+  ];
+
+  for (const r of rows) {
+    const setupNames = (r.point.assignedSetupIds ?? [])
+      .map((id) => setupMap.get(id) ?? id)
+      .join(', ');
+    summaryRows.push([
+      r.point.pointId,
+      r.point.setName,
+      setupNames,
+      r.baseline?.easting ?? null,
+      r.baseline?.northing ?? null,
+      r.baseline?.elevation ?? null,
+      r.current?.easting ?? null,
+      r.current?.northing ?? null,
+      r.current?.elevation ?? null,
+      r.deltaBaseEastingMm,
+      r.deltaBaseNorthingMm,
+      r.deltaBaseElevMm,
+      r.deltaBase3dMm,
+      r.deltaPrevEastingMm,
+      r.deltaPrevNorthingMm,
+      r.deltaPrevElevMm,
+      r.triggerLabel,
+    ]);
+  }
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+  wsSummary['!cols'] = [
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 20 },
+    ...Array.from({ length: 13 }, () => ({ wch: 14 })),
+    { wch: 14 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Displacements Summary');
+
+  // Movement history sheets per direction (dates across columns or rows)
+  const ptIds = survey3d.points.map((p) => p.pointId);
+  const makeDeltaMatrix = (axis: 'easting' | 'northing' | 'elevation'): ExcelCell[][] => {
+    const out: ExcelCell[][] = [['Survey Date & Time', 'Label', 'Operator', ...ptIds]];
+    for (const ep of epochsToExport) {
+      const row: ExcelCell[] = [
+        formatDateTimeShort(ep.timestamp),
+        ep.label || '',
+        ep.operator || '',
+      ];
+      for (const pt of survey3d.points) {
+        const cur = getPointCoordFromEpoch(ep, pt);
+        const baseEp = getPointCoordFromEpoch(baselineSurvey, pt);
+        const baseVal =
+          baseEp?.[axis] ??
+          (axis === 'easting'
+            ? pt.baseEasting
+            : axis === 'northing'
+            ? pt.baseNorthing
+            : pt.baseElevation);
+        const curVal = cur?.[axis] ?? null;
+        row.push(
+          curVal !== null && baseVal !== null
+            ? roundPrecision((curVal - baseVal) * 1000, 2)
+            : null
+        );
+      }
+      out.push(row);
+    }
+    return out;
+  };
+
+  const wsDE = XLSX.utils.aoa_to_sheet(makeDeltaMatrix('easting'));
+  wsDE['!cols'] = [{ wch: 20 }, { wch: 20 }, { wch: 16 }, ...ptIds.map(() => ({ wch: 12 }))];
+  XLSX.utils.book_append_sheet(wb, wsDE, 'Delta E (mm)');
+
+  const wsDN = XLSX.utils.aoa_to_sheet(makeDeltaMatrix('northing'));
+  wsDN['!cols'] = [{ wch: 20 }, { wch: 20 }, { wch: 16 }, ...ptIds.map(() => ({ wch: 12 }))];
+  XLSX.utils.book_append_sheet(wb, wsDN, 'Delta N (mm)');
+
+  const wsDZ = XLSX.utils.aoa_to_sheet(makeDeltaMatrix('elevation'));
+  wsDZ['!cols'] = [{ wch: 20 }, { wch: 20 }, { wch: 16 }, ...ptIds.map(() => ({ wch: 12 }))];
+  XLSX.utils.book_append_sheet(wb, wsDZ, 'Delta Elev (mm)');
+
+  // Long format coordinate history sheet (all selected epochs)
+  const coordHistory: ExcelCell[][] = [
+    ['Survey Date & Time', 'Label', 'Point ID', 'Set', 'Easting (m)', 'Northing (m)', 'Elevation (m)'],
+  ];
+  for (const ep of epochsToExport) {
+    for (const pt of survey3d.points) {
+      const c = getPointCoordFromEpoch(ep, pt);
+      if (!c) continue;
+      coordHistory.push([
+        formatDateTimeShort(ep.timestamp),
+        ep.label || '',
+        pt.pointId,
+        pt.setName,
+        c.easting,
+        c.northing,
+        c.elevation,
+      ]);
+    }
+  }
+  const wsHist = XLSX.utils.aoa_to_sheet(coordHistory);
+  wsHist['!cols'] = [
+    { wch: 20 },
+    { wch: 20 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 15 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsHist, '3D Coordinates History');
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const safeName = `${project.name}-3D_Surveys-${scope === 'recent' ? 'Recent' : 'All'}-${dateTag}`
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/_+/g, '_');
+
+  return saveOrShareFile(workbookToUint8Array(wb), `${safeName}.xlsx`, XLSX_MIME, {
+    category: 'excel',
+    projectId: project.id,
+    projectName: project.name,
+    boreholeName: '3D Surveys',
   });
 }
 

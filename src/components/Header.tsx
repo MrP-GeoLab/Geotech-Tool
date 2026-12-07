@@ -4,9 +4,8 @@ import {
   PanelLeftOpen,
   Plus,
   RefreshCw,
-  Settings2,
 } from 'lucide-react';
-import { AppSection, AppView } from '../types/extensometer';
+import { AppSection, AppView, ManualMonitoringSubView } from '../types/extensometer';
 import { APP_VERSION } from '../constants/version';
 import { getFirstVisibleSection } from '../constants/workspaceTabs';
 import { DesktopUpdateStatus, isDesktopApp } from '../utils/desktopBridge';
@@ -15,10 +14,10 @@ import { AndroidUpdateStatus, isAndroidApp } from '../utils/androidUpdater';
 interface HeaderProps {
   activeSection: AppSection;
   activeView: AppView;
+  activeManualMonitoringView?: ManualMonitoringSubView;
   isSidebarOpen: boolean;
   onToggleSidebar: () => void;
   hiddenSections: Set<AppSection>;
-  onOpenTabSettings: () => void;
   onSelectSection: (section: AppSection) => void;
   onSelectView: (view: AppView) => void;
   onStartNewReading: () => void;
@@ -52,10 +51,10 @@ const READINGS_SUBLABELS: Record<AppView, string> = {
 export function Header({
   activeSection,
   activeView,
+  activeManualMonitoringView = 'levelling',
   isSidebarOpen,
   onToggleSidebar,
   hiddenSections,
-  onOpenTabSettings,
   onSelectSection,
   onSelectView,
   onStartNewReading,
@@ -68,6 +67,10 @@ export function Header({
   const currentTabText =
     activeSection === 'readings'
       ? `${SECTION_LABELS.readings} · ${READINGS_SUBLABELS[activeView]}`
+      : activeSection === 'manual_monitoring'
+      ? `${SECTION_LABELS.manual_monitoring} · ${
+          activeManualMonitoringView === 'surveys_3d' ? '3D Surveys' : 'Levelling'
+        }`
       : SECTION_LABELS[activeSection];
 
   const desktopMode = isDesktopApp();
@@ -99,26 +102,6 @@ export function Header({
               <PanelLeftOpen className="hidden lg:block w-4 h-4 text-slate-700" aria-hidden="true" />
             )}
             <span className="hidden sm:inline">Menu</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenTabSettings}
-            title="Show or hide tree tabs"
-            aria-label="Workspace tab settings"
-            className={`relative inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border px-2.5 text-sm font-semibold transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600 ${
-              hiddenSections.size > 0
-                ? 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
-                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <Settings2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-            {hiddenSections.size > 0 && (
-              <span
-                className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-sky-600"
-                aria-hidden="true"
-              />
-            )}
           </button>
 
           <button
