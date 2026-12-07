@@ -83,7 +83,7 @@ jobs:
           if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
             cat > capacitor.config.json <<'EOF'
           {
-            "appId": "com.magex.readings.desktop",
+            "appId": "com.magex.readings",
             "appName": "Geotechnical Installation Tool",
             "webDir": "dist",
             "android": {
@@ -93,10 +93,14 @@ jobs:
           EOF
           fi
 
+          if [ ! -d node_modules/@capacitor/android ] || [ ! -d node_modules/@capacitor/filesystem ] || [ ! -d node_modules/@capacitor/share ]; then
+            npm install --no-save @capacitor/core@^8 @capacitor/android@^8 @capacitor/cli@^8 @capacitor/filesystem@^8 @capacitor/share@^8
+          fi
+
           BOOTSTRAPPED_ANDROID="false"
           if [ ! -d android ]; then
-            npm install --no-save @capacitor/core@^8.6.3 @capacitor/android@^8.6.3 @capacitor/cli@^8.6.3
             npx cap add android
+            npx cap sync android
             BOOTSTRAPPED_ANDROID="true"
           else
             npx cap sync android
