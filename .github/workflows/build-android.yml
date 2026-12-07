@@ -107,19 +107,12 @@ jobs:
           fi
           echo "BOOTSTRAPPED_ANDROID=${BOOTSTRAPPED_ANDROID}" >> $GITHUB_ENV
 
-      - name: Configure Android versionName, versionCode, icons & permissions
+      - name: Configure Android versionName, versionCode & icons
         run: |
           GRADLE_FILE="android/app/build.gradle"
           if [ -f "$GRADLE_FILE" ]; then
             sed -i -E "s/versionCode[[:space:]]+[0-9]+/versionCode ${APP_VCODE}/" "$GRADLE_FILE"
             sed -i -E "s/versionName[[:space:]]+\"[^\"]+\"/versionName \"${APP_SEMVER}\"/" "$GRADLE_FILE"
-          fi
-
-          MANIFEST_FILE="android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST_FILE" ]; then
-            if ! grep -q "REQUEST_INSTALL_PACKAGES" "$MANIFEST_FILE"; then
-              sed -i 's|<application|<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application|' "$MANIFEST_FILE"
-            fi
           fi
 
           if [ "${BOOTSTRAPPED_ANDROID}" = "true" ] && [ -f "public/pwa-512x512.png" ]; then

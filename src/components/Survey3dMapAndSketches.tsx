@@ -138,6 +138,22 @@ export function Survey3dMapAndSketches({
     moved: boolean;
   } | null>(null);
 
+  const [svgClientWidth, setSvgClientWidth] = useState<number>(0);
+
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el || viewMode !== 'map') return;
+    const updateWidth = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setSvgClientWidth(w);
+    };
+    updateWidth();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [viewMode, data.points.length, data.setups.length]);
+
   useEffect(() => {
     if (
       activeAssignSetupId &&
@@ -297,9 +313,14 @@ export function Survey3dMapAndSketches({
   };
 
   // Compute Coordinate Plan Geometry (equal aspect ratio)
+  const uiScale =
+    svgClientWidth > 0 && svgClientWidth < 760
+      ? Math.min(2.2, Math.max(1, 760 / svgClientWidth))
+      : 1;
+  const markerScale = Math.min(1.65, uiScale);
   const svgW = 960;
   const svgH = 600;
-  const pad = { left: 74, right: 34, top: 34, bottom: 56 };
+  const pad = { left: 84, right: 34, top: 34, bottom: 58 };
   const innerW = svgW - pad.left - pad.right;
   const innerH = svgH - pad.top - pad.bottom;
 
@@ -455,8 +476,8 @@ export function Survey3dMapAndSketches({
 
     const targetScale = Math.min(innerW / (spanE * 1.24), innerH / (spanN * 1.24));
     const nextZoom = Math.min(
-      8,
-      Math.max(0.25, targetScale / mapProjection.baseScale)
+      25,
+      Math.max(0.2, targetScale / mapProjection.baseScale)
     );
 
     setCustomCenter({ e: midE, n: midN });
@@ -476,7 +497,7 @@ export function Survey3dMapAndSketches({
       ev.preventDefault();
       const step = ev.deltaY < 0 ? 1.18 : 1 / 1.18;
       setMapZoomFactor((z) => {
-        const nextZ = Math.min(8, Math.max(0.25, z * step));
+        const nextZ = Math.min(25, Math.max(0.2, z * step));
         return roundPrecision(nextZ, 3);
       });
     };
@@ -643,7 +664,7 @@ export function Survey3dMapAndSketches({
                 type="button"
                 onClick={() =>
                   setMapZoomFactor((z) =>
-                    roundPrecision(Math.max(0.25, z / 1.25), 3)
+                    roundPrecision(Math.max(0.2, z / 1.25), 3)
                   )
                 }
                 title="Zoom out map"
@@ -658,7 +679,7 @@ export function Survey3dMapAndSketches({
                 type="button"
                 onClick={() =>
                   setMapZoomFactor((z) =>
-                    roundPrecision(Math.min(8, z * 1.25), 3)
+                    roundPrecision(Math.min(25, z * 1.25), 3)
                   )
                 }
                 title="Zoom in map"
@@ -795,9 +816,9 @@ export function Survey3dMapAndSketches({
 
                       const curDist = Math.max(8, Math.hypot(p2.x - p1.x, p2.y - p1.y));
                       const nextZoom = Math.min(
-                        8,
+                        25,
                         Math.max(
-                          0.25,
+                          0.2,
                           pinchRef.current.startZoom * (curDist / pinchRef.current.startDist)
                         )
                       );
@@ -919,9 +940,9 @@ export function Survey3dMapAndSketches({
                           />
                           <text
                             x={gx}
-                            y={pad.top + innerH + 18}
+                            y={pad.top + innerH + 20}
                             textAnchor="middle"
-                            fontSize={11}
+                            fontSize={11 * Math.min(1.5, uiScale)}
                             fill="#475569"
                             fontFamily="ui-monospace, monospace"
                           >
@@ -939,7 +960,7 @@ export function Survey3dMapAndSketches({
                             x={pad.left - 8}
                             y={gy + 4}
                             textAnchor="end"
-                            fontSize={11}
+                            fontSize={11 * Math.min(1.5, uiScale)}
                             fill="#475569"
                             fontFamily="ui-monospace, monospace"
                           >
@@ -953,7 +974,7 @@ export function Survey3dMapAndSketches({
                       x={pad.left + innerW / 2}
                       y={svgH - 12}
                       textAnchor="middle"
-                      fontSize={12}
+                      fontSize={12 * Math.min(1.4, uiScale)}
                       fontWeight={700}
                       fill="#334155"
                     >
@@ -963,7 +984,7 @@ export function Survey3dMapAndSketches({
                       x={18}
                       y={pad.top + innerH / 2}
                       textAnchor="middle"
-                      fontSize={12}
+                      fontSize={12 * Math.min(1.4, uiScale)}
                       fontWeight={700}
                       fill="#334155"
                       transform={`rotate(-90 18 ${pad.top + innerH / 2})`}
@@ -1100,41 +1121,41 @@ export function Survey3dMapAndSketches({
                               <circle
                                 cx={pos.x}
                                 cy={pos.y}
-                                r={13}
+                                r={13 * markerScale}
                                 fill="none"
                                 stroke="#0F172A"
-                                strokeWidth={2.2}
+                                strokeWidth={2.2 * markerScale}
                               />
                             )}
                             {assignedToActiveSetup && !isSelected && (
                               <circle
                                 cx={pos.x}
                                 cy={pos.y}
-                                r={10.5}
+                                r={10.5 * markerScale}
                                 fill="none"
                                 stroke={
                                   setupById.get(activeAssignSetupId)?.color || '#0284C7'
                                 }
-                                strokeWidth={2}
+                                strokeWidth={2 * markerScale}
                               />
                             )}
                             <circle
                               cx={pos.x}
                               cy={pos.y}
-                              r={6.5}
+                              r={6.5 * markerScale}
                               fill={color}
                               stroke="#FFFFFF"
-                              strokeWidth={2}
+                              strokeWidth={2 * markerScale}
                             />
                             {data.showPointIds && (
                               <g>
                                 <text
-                                  x={pos.x + 10}
-                                  y={pos.y + 4}
-                                  fontSize={11.5}
+                                  x={pos.x + 11 * markerScale}
+                                  y={pos.y + 4.5 * markerScale}
+                                  fontSize={12.5 * uiScale}
                                   fontWeight={700}
                                   stroke="#FFFFFF"
-                                  strokeWidth={3.5}
+                                  strokeWidth={4 * uiScale}
                                   paintOrder="stroke"
                                   fill="#0F172A"
                                 >
@@ -1152,9 +1173,11 @@ export function Survey3dMapAndSketches({
                         const dimmed =
                           filterSetupId !== 'ALL' && filterSetupId !== st.id;
                         const isActive = activeAssignSetupId === st.id;
-                        const tri = `${pos.x},${pos.y - 11} ${pos.x - 10},${
-                          pos.y + 8
-                        } ${pos.x + 10},${pos.y + 8}`;
+                        const triH = 11 * markerScale;
+                        const triW = 10 * markerScale;
+                        const tri = `${pos.x},${pos.y - triH} ${pos.x - triW},${
+                          pos.y + 8 * markerScale
+                        } ${pos.x + triW},${pos.y + 8 * markerScale}`;
 
                         return (
                           <g
@@ -1167,10 +1190,10 @@ export function Survey3dMapAndSketches({
                               <circle
                                 cx={pos.x}
                                 cy={pos.y}
-                                r={16}
+                                r={16 * markerScale}
                                 fill="none"
                                 stroke={st.color}
-                                strokeWidth={2}
+                                strokeWidth={2 * markerScale}
                                 strokeDasharray="3 2"
                               />
                             )}
@@ -1178,18 +1201,18 @@ export function Survey3dMapAndSketches({
                               points={tri}
                               fill={st.color || '#0284C7'}
                               stroke="#FFFFFF"
-                              strokeWidth={2}
+                              strokeWidth={2 * markerScale}
                               strokeLinejoin="round"
                             />
                             {data.showSetupIds && (
                               <text
                                 x={pos.x}
-                                y={pos.y - 15}
+                                y={pos.y - 16 * markerScale}
                                 textAnchor="middle"
-                                fontSize={12}
+                                fontSize={12.5 * uiScale}
                                 fontWeight={800}
                                 stroke="#FFFFFF"
-                                strokeWidth={4}
+                                strokeWidth={4 * uiScale}
                                 paintOrder="stroke"
                                 fill={st.color || '#0F172A'}
                               >
@@ -1496,7 +1519,7 @@ export function Survey3dMapAndSketches({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setSketchZoomPct((z) => Math.max(50, z - 25))}
+                      onClick={() => setSketchZoomPct((z) => Math.max(50, z - 50))}
                       className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                       title="Zoom out sketch"
                     >
@@ -1507,7 +1530,7 @@ export function Survey3dMapAndSketches({
                     </span>
                     <button
                       type="button"
-                      onClick={() => setSketchZoomPct((z) => Math.min(250, z + 25))}
+                      onClick={() => setSketchZoomPct((z) => Math.min(800, z + 50))}
                       className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                       title="Zoom in sketch"
                     >
@@ -1646,7 +1669,9 @@ export function Survey3dMapAndSketches({
                     </a>
                   </div>
                   <div
-                    className="overflow-auto p-3 flex justify-center bg-slate-100/70 max-h-[620px] touch-pan-x touch-pan-y"
+                    className={`overflow-auto p-3 bg-slate-100/70 max-h-[620px] touch-pan-x touch-pan-y ${
+                      sketchZoomPct <= 100 ? 'flex justify-center' : 'block'
+                    }`}
                     data-no-swipe="true"
                     onTouchStart={(e) => {
                       if (e.touches.length === 2) {
@@ -1665,7 +1690,7 @@ export function Survey3dMapAndSketches({
                         const dist = Math.max(8, Math.hypot(dx, dy));
                         const nextPct = Math.round(
                           Math.min(
-                            350,
+                            800,
                             Math.max(
                               50,
                               sketchPinchRef.current.startZoomPct *

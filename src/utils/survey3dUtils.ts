@@ -271,7 +271,7 @@ export async function processSurvey3dSketchFile(
     const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
     const page = await pdf.getPage(1);
     const baseVp = page.getViewport({ scale: 1 });
-    const targetScale = Math.min(3, Math.max(1.5, 1800 / Math.max(1, baseVp.width)));
+    const targetScale = Math.min(4, Math.max(2, 2400 / Math.max(1, baseVp.width)));
     const vp = page.getViewport({ scale: targetScale });
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(vp.width);
@@ -302,7 +302,7 @@ export async function processSurvey3dSketchFile(
     }
   }
 
-  const maxSide = 2048;
+  const maxSide = 2600;
   const scale = Math.min(1, maxSide / Math.max(sourceCanvas.width, sourceCanvas.height));
   const outW = Math.max(1, Math.round(sourceCanvas.width * scale));
   const outH = Math.max(1, Math.round(sourceCanvas.height * scale));
