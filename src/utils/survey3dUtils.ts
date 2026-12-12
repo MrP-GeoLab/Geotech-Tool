@@ -9,6 +9,7 @@ import {
   Survey3dPoint,
   Survey3dSetup,
   Survey3dSketch,
+  Survey3dStructureLine,
 } from '../types/extensometer';
 import { roundPrecision } from './calculations';
 import { evaluateDisplacementColor, normalizePointKey } from './levellingUtils';
@@ -37,10 +38,21 @@ export function createDefaultSurvey3dData(): ProjectSurvey3dData {
     points: [],
     surveys: [],
     sketches: [],
+    structureLines: [],
     activeSketchId: null,
+    showSketchBackground: true,
     showPointIds: true,
     showSetupIds: true,
     showSightLines: true,
+    showStructureLines: true,
+    showLateralVectors: true,
+    graphSettings: {
+      customTitle: '',
+      xAxisLabel: 'Monitoring Date',
+      yAxisLabel: '',
+      showLogo: true,
+      groupByStructure: false,
+    },
     triggers: DEFAULT_SURVEY3D_TRIGGERS.map((t) => ({ ...t })),
   };
 }
@@ -80,12 +92,143 @@ export function getPointCoordFromEpoch(
   return null;
 }
 
+export const MISSING_READING_PRESETS = [
+  'Prism obstructed',
+  'Scaffold / hoardings',
+  'Access restricted',
+  'Damaged / missing',
+  'Vehicle / plant blocking',
+] as const;
+
+export function getPointMissingNoteFromEpoch(
+  epoch: Survey3dEpoch | null | undefined,
+  point: Survey3dPoint
+): string | null {
+  if (!epoch?.missingNotesByPointId) return null;
+  if (point.pointId in epoch.missingNotesByPointId) {
+    const val = (epoch.missingNotesByPointId[point.pointId] || '').trim();
+    return val || null;
+  }
+  const key = normalizePointKey(point.pointId);
+  for (const [k, v] of Object.entries(epoch.missingNotesByPointId)) {
+    if (normalizePointKey(k) === key) {
+      const val = (v || '').trim();
+      return val || null;
+    }
+  }
+  return null;
+}
+
 export function getIntegerPrefixWithDot(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '';
   if (value < 0 && Math.trunc(value) === 0) {
     return '-0.';
   }
   return `${Math.trunc(value)}.`;
+}
+
+export interface StructureLineVectors {
+  lengthM: number;
+  /** Unit vector along wall line Start -> End */
+  tangentE: number;
+  tangentN: number;
+  /** Unit normal vector representing + perpendicular direction */
+  normalE: number;
+  normalN: number;
+  azimuthDeg: number;
+  normalAzimuthDeg: number;
+}
+
+export function computeStructureLineVectors(
+  line: Pick<Survey3dStructureLine, 'startE' | 'startN' | 'endE' | 'endN' | 'flipNormal'>
+): StructureLineVectors | null {
+  const dE = line.endE - line.startE;
+  const dN = line.endN - line.startN;
+  const lengthM = Math.hypot(dE, dN);
+  if (!Number.isFinite(lengthM) || lengthM < 1e-6) return null;
+
+  const tangentE = dE / lengthM;
+  const tangentN = dN / lengthM;
+  // Base +90° clockwise normal (looking Start -> End, + is to the right side)
+  const sign = line.flipNormal ? -1 : 1;
+  const normalE = sign * tangentN;
+  const normalN = sign * -tangentE;
+
+  const rawAz = (Math.atan2(tangentE, tangentN) * 180) / Math.PI;
+  const azimuthDeg = roundPrecision(((rawAz % 360) + 360) % 360, 1);
+  const rawNormAz = (Math.atan2(normalE, normalN) * 180) / Math.PI;
+  const normalAzimuthDeg = roundPrecision(((rawNormAz % 360) + 360) % 360, 1);
+
+  return {
+    lengthM: roundPrecision(lengthM, 3),
+    tangentE,
+    tangentN,
+    normalE,
+    normalN,
+    azimuthDeg,
+    normalAzimuthDeg,
+  };
+}
+
+export function resolvePointStructureLine(
+  point: Survey3dPoint,
+  structureLines: Survey3dStructureLine[] | undefined
+): Survey3dStructureLine | null {
+  if (!structureLines || structureLines.length === 0) return null;
+
+  // 1. Direct individual point assignment takes priority
+  for (const line of structureLines) {
+    if (line.assignedPointIds?.includes(point.id)) {
+      return line;
+    }
+  }
+
+  // 2. Otherwise fall back to Set/Group assignment
+  const setKey = (point.setName || '').trim().toLowerCase();
+  if (setKey) {
+    for (const line of structureLines) {
+      if (
+        line.assignedSetNames?.some(
+          (s) => s.trim().toLowerCase() === setKey
+        )
+      ) {
+        return line;
+      }
+    }
+  }
+
+  return null;
+}
+
+export function computePointPerpendicularMm(
+  deltaEMm: number | null,
+  deltaNMm: number | null,
+  line: Survey3dStructureLine | null
+): { perpMm: number | null; parallelMm: number | null } {
+  if (deltaEMm === null || deltaNMm === null || !line) {
+    return { perpMm: null, parallelMm: null };
+  }
+  const vec = computeStructureLineVectors(line);
+  if (!vec) return { perpMm: null, parallelMm: null };
+  const perpMm = roundPrecision(deltaEMm * vec.normalE + deltaNMm * vec.normalN, 2);
+  const parallelMm = roundPrecision(deltaEMm * vec.tangentE + deltaNMm * vec.tangentN, 2);
+  return { perpMm, parallelMm };
+}
+
+export function computeLateralMovementMm(
+  deltaEMm: number | null,
+  deltaNMm: number | null
+): { lateralMm: number | null; bearingDeg: number | null } {
+  if (deltaEMm === null || deltaNMm === null) {
+    return { lateralMm: null, bearingDeg: null };
+  }
+  const lateralMm = roundPrecision(Math.hypot(deltaEMm, deltaNMm), 2);
+  if (lateralMm < 0.05) {
+    return { lateralMm, bearingDeg: null };
+  }
+  const rawDeg = (Math.atan2(deltaEMm, deltaNMm) * 180) / Math.PI;
+  const bearingDeg = roundPrecision(((rawDeg % 360) + 360) % 360, 0);
+  return { lateralMm, bearingDeg };
 }
 
 export interface Survey3dPointDisplacementRow {
@@ -96,11 +239,18 @@ export interface Survey3dPointDisplacementRow {
   deltaBaseEastingMm: number | null;
   deltaBaseNorthingMm: number | null;
   deltaBaseElevMm: number | null;
+  deltaBaseLateralMm: number | null;
+  deltaBaseLateralBearingDeg: number | null;
   deltaBase3dMm: number | null;
   deltaPrevEastingMm: number | null;
   deltaPrevNorthingMm: number | null;
   deltaPrevElevMm: number | null;
+  deltaPrevLateralMm: number | null;
   deltaPrev3dMm: number | null;
+  assignedStructureLine: Survey3dStructureLine | null;
+  deltaBasePerpMm: number | null;
+  deltaPrevPerpMm: number | null;
+  deltaBaseParallelMm: number | null;
   maxAbsBaseMm: number | null;
   triggerHex: string;
   triggerLabel: string;
@@ -128,6 +278,7 @@ export function computeSurvey3dDisplacements(
     ? sortedSurveys.findIndex((s) => s.id === targetSurvey.id)
     : -1;
   const previousSurvey = targetIdx > 0 ? sortedSurveys[targetIdx - 1] : null;
+  const structureLines = data.structureLines ?? [];
 
   const hmConfig = {
     enabled: true,
@@ -164,6 +315,7 @@ export function computeSurvey3dDisplacements(
       current && baseline
         ? roundPrecision((current.elevation - baseline.elevation) * 1000, 2)
         : null;
+    const baseLat = computeLateralMovementMm(dBaseE, dBaseN);
     const dBase3d =
       dBaseE !== null && dBaseN !== null && dBaseZ !== null
         ? roundPrecision(Math.hypot(dBaseE, dBaseN, dBaseZ), 2)
@@ -181,10 +333,15 @@ export function computeSurvey3dDisplacements(
       current && previous
         ? roundPrecision((current.elevation - previous.elevation) * 1000, 2)
         : null;
+    const prevLat = computeLateralMovementMm(dPrevE, dPrevN);
     const dPrev3d =
       dPrevE !== null && dPrevN !== null && dPrevZ !== null
         ? roundPrecision(Math.hypot(dPrevE, dPrevN, dPrevZ), 2)
         : null;
+
+    const assignedStructureLine = resolvePointStructureLine(point, structureLines);
+    const basePerp = computePointPerpendicularMm(dBaseE, dBaseN, assignedStructureLine);
+    const prevPerp = computePointPerpendicularMm(dPrevE, dPrevN, assignedStructureLine);
 
     const maxAbsBaseMm =
       dBaseE !== null && dBaseN !== null && dBaseZ !== null
@@ -201,11 +358,18 @@ export function computeSurvey3dDisplacements(
       deltaBaseEastingMm: dBaseE,
       deltaBaseNorthingMm: dBaseN,
       deltaBaseElevMm: dBaseZ,
+      deltaBaseLateralMm: baseLat.lateralMm,
+      deltaBaseLateralBearingDeg: baseLat.bearingDeg,
       deltaBase3dMm: dBase3d,
       deltaPrevEastingMm: dPrevE,
       deltaPrevNorthingMm: dPrevN,
       deltaPrevElevMm: dPrevZ,
+      deltaPrevLateralMm: prevLat.lateralMm,
       deltaPrev3dMm: dPrev3d,
+      assignedStructureLine,
+      deltaBasePerpMm: basePerp.perpMm,
+      deltaPrevPerpMm: prevPerp.perpMm,
+      deltaBaseParallelMm: basePerp.parallelMm,
       maxAbsBaseMm,
       triggerHex: trig.hex,
       triggerLabel: trig.triggerLabel,
@@ -481,11 +645,31 @@ export interface ParsedSurvey3dEpochCandidate {
   suggestedLabel: string;
   suggestedTimestamp: string;
   coordsByPointId: Record<string, Survey3dCoordValue>;
+  missingNotesByPointId?: Record<string, string>;
 }
 
 export interface ParsedSurvey3dUploadResult {
   epochs: ParsedSurvey3dEpochCandidate[];
   rawPointIds: string[];
+}
+
+function extractMissingNoteText(
+  noteCell: unknown,
+  eCell: unknown,
+  nCell: unknown,
+  zCell: unknown
+): string | null {
+  const fromNote = String(noteCell ?? '').trim();
+  if (fromNote) return fromNote;
+  for (const cell of [eCell, nCell, zCell]) {
+    const s = String(cell ?? '').trim();
+    if (!s || s === '-' || s === '—' || s === '–') continue;
+    // Ignore numeric-looking strings
+    const cleaned = s.replace(/,/g, '');
+    if (Number.isFinite(Number(cleaned))) continue;
+    return s;
+  }
+  return null;
 }
 
 export async function parseSurvey3dEpochsExcel(
@@ -551,6 +735,17 @@ export async function parseSurvey3dEpochsExcel(
       h === 'level' ||
       h === 'height'
   );
+  const noteIdx = norms.findIndex(
+    (h) =>
+      h === 'note' ||
+      h === 'notes' ||
+      h === 'reason' ||
+      h === 'comment' ||
+      h === 'comments' ||
+      h === 'remark' ||
+      h === 'remarks' ||
+      h === 'missingnote'
+  );
 
   const nowIso = new Date().toISOString().slice(0, 16);
   const rawPointIdSet = new Set<string>();
@@ -559,16 +754,32 @@ export async function parseSurvey3dEpochsExcel(
   if (dateIdx !== -1 && eIdx !== -1 && nIdx !== -1 && zIdx !== -1) {
     const grouped = new Map<
       string,
-      { label: string; ts: string; coords: Record<string, Survey3dCoordValue> }
+      {
+        label: string;
+        ts: string;
+        coords: Record<string, Survey3dCoordValue>;
+        missingNotes: Record<string, string>;
+      }
     >();
 
     for (let r = headerRowIdx + 1; r < rows.length; r++) {
       const row = rows[r];
       const pt = String(row[idIdx] ?? '').trim();
+      if (!pt) continue;
       const e = parseExcelNumber(row[eIdx]);
       const n = parseExcelNumber(row[nIdx]);
       const z = parseExcelNumber(row[zIdx]);
-      if (!pt || e === null || n === null || z === null) continue;
+      const missingText =
+        e === null || n === null || z === null
+          ? extractMissingNoteText(
+              noteIdx !== -1 ? row[noteIdx] : '',
+              row[eIdx],
+              row[nIdx],
+              row[zIdx]
+            )
+          : null;
+      if ((e === null || n === null || z === null) && !missingText) continue;
+
       rawPointIdSet.add(pt);
       const rawDateVal = row[dateIdx];
       const parsedTs = parseExcelDateCell(rawDateVal);
@@ -579,19 +790,26 @@ export async function parseSurvey3dEpochsExcel(
           label: rawText || (parsedTs ? parsedTs.slice(0, 10) : 'Survey Set'),
           ts: parsedTs || nowIso,
           coords: {},
+          missingNotes: {},
         });
       }
-      grouped.get(key)!.coords[pt] = {
-        easting: roundPrecision(e, 4),
-        northing: roundPrecision(n, 4),
-        elevation: roundPrecision(z, 4),
-      };
+      if (e !== null && n !== null && z !== null) {
+        grouped.get(key)!.coords[pt] = {
+          easting: roundPrecision(e, 4),
+          northing: roundPrecision(n, 4),
+          elevation: roundPrecision(z, 4),
+        };
+      } else if (missingText) {
+        grouped.get(key)!.missingNotes[pt] = missingText;
+      }
     }
 
     const epochs: ParsedSurvey3dEpochCandidate[] = Array.from(grouped.values()).map((g) => ({
       suggestedLabel: g.label,
       suggestedTimestamp: g.ts,
       coordsByPointId: g.coords,
+      missingNotesByPointId:
+        Object.keys(g.missingNotes).length > 0 ? g.missingNotes : undefined,
     }));
     if (epochs.length === 0) {
       throw new Error('No valid Point ID + Easting + Northing + Elevation rows found.');
@@ -602,21 +820,38 @@ export async function parseSurvey3dEpochsExcel(
   // 2. Single survey epoch: Point ID | Easting | Northing | Elevation
   if (eIdx !== -1 && nIdx !== -1 && zIdx !== -1) {
     const coordsByPointId: Record<string, Survey3dCoordValue> = {};
+    const missingNotesByPointId: Record<string, string> = {};
     for (let r = headerRowIdx + 1; r < rows.length; r++) {
       const row = rows[r];
       const pt = String(row[idIdx] ?? '').trim();
+      if (!pt) continue;
       const e = parseExcelNumber(row[eIdx]);
       const n = parseExcelNumber(row[nIdx]);
       const z = parseExcelNumber(row[zIdx]);
-      if (!pt || e === null || n === null || z === null) continue;
-      rawPointIdSet.add(pt);
-      coordsByPointId[pt] = {
-        easting: roundPrecision(e, 4),
-        northing: roundPrecision(n, 4),
-        elevation: roundPrecision(z, 4),
-      };
+      if (e !== null && n !== null && z !== null) {
+        rawPointIdSet.add(pt);
+        coordsByPointId[pt] = {
+          easting: roundPrecision(e, 4),
+          northing: roundPrecision(n, 4),
+          elevation: roundPrecision(z, 4),
+        };
+      } else {
+        const missingText = extractMissingNoteText(
+          noteIdx !== -1 ? row[noteIdx] : '',
+          row[eIdx],
+          row[nIdx],
+          row[zIdx]
+        );
+        if (missingText) {
+          rawPointIdSet.add(pt);
+          missingNotesByPointId[pt] = missingText;
+        }
+      }
     }
-    if (Object.keys(coordsByPointId).length === 0) {
+    if (
+      Object.keys(coordsByPointId).length === 0 &&
+      Object.keys(missingNotesByPointId).length === 0
+    ) {
       throw new Error('No valid 3D coordinate measurements were found.');
     }
     const baseName = file.name.replace(/\.[^.]+$/, '');
@@ -626,6 +861,10 @@ export async function parseSurvey3dEpochsExcel(
           suggestedLabel: baseName || '3D Survey Upload',
           suggestedTimestamp: nowIso,
           coordsByPointId,
+          missingNotesByPointId:
+            Object.keys(missingNotesByPointId).length > 0
+              ? missingNotesByPointId
+              : undefined,
         },
       ],
       rawPointIds: Array.from(rawPointIdSet),
@@ -671,19 +910,33 @@ export async function parseSurvey3dEpochsExcel(
 
   const epochs: ParsedSurvey3dEpochCandidate[] = completeGroups.map((g, idx) => {
     const coords: Record<string, Survey3dCoordValue> = {};
+    const missingNotes: Record<string, string> = {};
     for (let r = headerRowIdx + 1; r < rows.length; r++) {
       const row = rows[r];
       const pt = String(row[idIdx] ?? '').trim();
+      if (!pt) continue;
       const e = parseExcelNumber(row[g.eCol!]);
       const n = parseExcelNumber(row[g.nCol!]);
       const z = parseExcelNumber(row[g.zCol!]);
-      if (!pt || e === null || n === null || z === null) continue;
-      rawPointIdSet.add(pt);
-      coords[pt] = {
-        easting: roundPrecision(e, 4),
-        northing: roundPrecision(n, 4),
-        elevation: roundPrecision(z, 4),
-      };
+      if (e !== null && n !== null && z !== null) {
+        rawPointIdSet.add(pt);
+        coords[pt] = {
+          easting: roundPrecision(e, 4),
+          northing: roundPrecision(n, 4),
+          elevation: roundPrecision(z, 4),
+        };
+      } else {
+        const missingText = extractMissingNoteText(
+          '',
+          row[g.eCol!],
+          row[g.nCol!],
+          row[g.zCol!]
+        );
+        if (missingText) {
+          rawPointIdSet.add(pt);
+          missingNotes[pt] = missingText;
+        }
+      }
     }
     const fallbackTs = new Date(Date.now() + idx * 86400 * 1000)
       .toISOString()
@@ -692,6 +945,8 @@ export async function parseSurvey3dEpochsExcel(
       suggestedLabel: g.label,
       suggestedTimestamp: g.ts || fallbackTs,
       coordsByPointId: coords,
+      missingNotesByPointId:
+        Object.keys(missingNotes).length > 0 ? missingNotes : undefined,
     };
   });
 
@@ -781,11 +1036,41 @@ export function createSampleSurvey3dData(): ProjectSurvey3dData {
     };
   });
 
+  const structureLines: Survey3dStructureLine[] = [
+    {
+      id: 's3d-wall-north',
+      name: 'North Retaining Wall',
+      startE: baseE,
+      startN: baseN + 28,
+      endE: baseE + 34,
+      endN: baseN + 28,
+      color: '#7C3AED',
+      flipNormal: false, // Looking E->+34, right-hand normal points South (0, -1), i.e. into excavation
+      positiveLabel: 'Into Excavation (South)',
+      negativeLabel: 'Behind Wall (North)',
+      assignedSetNames: ['North Wall'],
+    },
+    {
+      id: 's3d-wall-east',
+      name: 'East Pile Cap Wall',
+      startE: baseE + 34,
+      startN: baseN + 18,
+      endE: baseE + 34,
+      endN: baseN - 4,
+      color: '#0D9488',
+      flipNormal: false, // Looking N->S, right-hand normal points West (-1, 0), i.e. into excavation
+      positiveLabel: 'Into Excavation (West)',
+      negativeLabel: 'Behind Wall (East)',
+      assignedSetNames: ['East Pile Cap'],
+    },
+  ];
+
   return {
     ...createDefaultSurvey3dData(),
     setups,
     points,
     surveys,
+    structureLines,
     baselineSurveyId: 's3d-ep-0',
   };
 }

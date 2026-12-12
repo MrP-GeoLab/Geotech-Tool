@@ -10,6 +10,41 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    revision: 24,
+    version: '1.24',
+    date: '2026-12-12',
+    title: '3D Surveys Georeferenced Sketch Background, Position Monitoring Matrix & Multi-Set Lateral / Perpendicular Toggles',
+    added: [
+      'Georeferenced Sketch Background & 2-Point Map Aligner (3D Surveys): display uploaded sketches directly beneath Easting/Northing prisms, Total Station setups, sight lines, and wall lines on the Point & Setup Map, aligned via the interactive 2-Point Aligner (tap coordinates or snap to uploaded prisms/setups and sketch points) with opacity, Boost CAD contrast, and Fit Sketch controls.',
+      '3D Position Monitoring Matrix (Base + Last 3 Sets): upgraded the 3D Monitoring table, A4 Landscape PDF Report section, and formatted Excel ("3D Position Monitoring" sheet with merged headers, borders, and top-right Company Logo) to display Average Base readings plus up to the last 3 survey sets with Target Readings, Diff to base (mm), Diff to previous (mm), and a dedicated Export Table (.xlsx) button.',
+      'Independent Display Toggles Across All Visible Sets: added Show / Hide Coordinates, Lateral Movement: ON / OFF, and Perpendicular: ON / OFF toggles (alongside dedicated (i) formula buttons). When Lateral or Perpendicular is enabled, Lat and Perp columns now appear under Diff to base (mm) for EVERY displayed survey set in the UI table, PDF report, and Excel export.',
+      'No-Reading Reason Notes (Instead of Missing Coordinates): record presets like "Prism obstructed" or custom reasons during Field Quality Check / Entry, Excel epoch imports, or directly by clicking missing cells in the 3D Position Monitoring table; notes display cleanly across merged coordinate cells in the UI, Excel workbook, and PDF report.',
+      'Customizable PDF Report Section Chooser: clicking PDF Report opens a section picker to choose Summary Metadata, Map/Sketch, Displacement Graphs (per axis), Displacements Summary, Formula Reference, Landscape 3D Position Monitoring Matrix (with Coordinate/Lat/Perp toggles), and Chronological Survey Dates History.',
+    ],
+    changed: [
+      'Automatically omits redundant Diff to previous (mm) columns on the first target set immediately following Average Base readings.',
+      'Updated app version to 1.24 (Revision 24) and Windows/Android installer version to 1.24.0.',
+    ],
+  },
+  {
+    revision: 23,
+    version: '1.23',
+    date: '2026-12-10',
+    title: '3D Surveys Lateral & Perpendicular Movement, Wall Lines, Per-Structure Graphs & Formula Verification',
+    added: [
+      'Lateral Movement & Bearing (3D Surveys): automatically calculates horizontal resultant movement L = sqrt(dE^2 + dN^2) in mm and compass bearing across the 3D Monitoring table, Field Quality Check, Map & Sketches (toggleable scaled horizontal arrows + inspector readout), Excel workbooks, and PDF reports.',
+      'Structure / Wall Reference Lines & Perpendicular Movement: draw wall lines directly on the 3D map with 2-point picking (snapping to prisms or free coordinates) or enter Start/End Easting & Northing coordinates, assign entire prism Sets or individual Prisms, flip the normal direction, and define custom "+" and "-" sign convention meanings (rendered live on the map with solid "+" and dashed "-" normal indicators). Computes signed Perpendicular Movement (dE·nE + dN·nN) vs Baseline and Previous across tables, Quality Check, Map Inspector, Excel exports, and PDF reports.',
+      'Per-Structure Displacement Graphs (E, N, Elevation, Lateral & Perpendicular): switch between Combined Graph and Grouped by Structure (with per-wall/area filters and quick "E, N & Elev" or "All 5 Axes" presets) to generate monitoring-report-ready separate E, N, and Elevation graphs for each retaining wall or area.',
+      'Editable Graph Titles, Axis Labels & Top-Right Company Logo: customize Graph Title (supporting {structure}, {axis}, and {project} placeholders), Vertical (Y) Axis Text, Horizontal (X) Axis Text, and toggle the Company Logo in the top-right corner across on-screen SVG charts, PNG downloads, and PDF reports.',
+      'Formula Verification (i) Info Buttons: added clickable info buttons directly beside the Lateral and Perpendicular table headers in both the 3D Monitoring table and Quality Check table to display the exact equations, unit normal vectors, active wall "+"/"-" sign conventions, and a one-click Copy Formulas for Client button.',
+    ],
+    changed: [
+      'Upgraded 3D Surveys Map & Sketches pinch-zoom and responsive Point ID sizing so prism IDs remain crisp and legible when zooming in on dense monitoring arrays.',
+      'Extended 3D Surveys Excel exports (Overview & Setups, Displacements Summary, Lateral (mm), and Perpendicular (mm) sheets) and PDF report tables/charts with Lateral, Perpendicular, and per-structure chart support.',
+      'Updated app version to 1.23 (Revision 23) and Windows/Android installer version to 1.23.0.',
+    ],
+  },
+  {
     revision: 22,
     version: '1.22',
     date: '2026-12-07',

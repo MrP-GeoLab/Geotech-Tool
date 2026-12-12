@@ -542,6 +542,8 @@ export interface Survey3dEpoch {
   operator?: string;
   setupId?: string;
   coordsByPointId: Record<string, Survey3dCoordValue | null>;
+  /** Optional reason/note when a prism has no reading in this epoch (e.g. "Prism obstructed") */
+  missingNotesByPointId?: Record<string, string>;
   notes?: string;
 }
 
@@ -556,6 +558,47 @@ export interface Survey3dSketch {
   surveyDate?: string;
   uploadedAt: string;
   notes?: string;
+  /** True once aligned to Easting/Northing coordinates for Point & Setup Map background */
+  georeferenced?: boolean;
+  minEasting?: number;
+  maxEasting?: number;
+  minNorthing?: number;
+  maxNorthing?: number;
+  centerEasting?: number;
+  centerNorthing?: number;
+  worldWidthM?: number;
+  worldHeightM?: number;
+  rotationDeg?: number;
+  opacity?: number;
+  contrastBoost?: boolean;
+}
+
+export interface Survey3dStructureLine {
+  id: string;
+  name: string;
+  startE: number;
+  startN: number;
+  endE: number;
+  endN: number;
+  color: string;
+  /** Flip perpendicular normal direction by 180 degrees */
+  flipNormal?: boolean;
+  /** User-defined meaning of + perpendicular movement (e.g. "Into Excavation") */
+  positiveLabel?: string;
+  /** User-defined meaning of - perpendicular movement (e.g. "Away from Wall") */
+  negativeLabel?: string;
+  /** Set/Group names assigned to this structure/wall line */
+  assignedSetNames?: string[];
+  /** Individual prism point.id overrides assigned to this structure/wall line */
+  assignedPointIds?: string[];
+}
+
+export interface Survey3dGraphSettings {
+  customTitle?: string;
+  xAxisLabel?: string;
+  yAxisLabel?: string;
+  showLogo?: boolean;
+  groupByStructure?: boolean;
 }
 
 export interface ProjectSurvey3dData {
@@ -563,11 +606,16 @@ export interface ProjectSurvey3dData {
   points: Survey3dPoint[];
   surveys: Survey3dEpoch[];
   sketches: Survey3dSketch[];
+  structureLines?: Survey3dStructureLine[];
   activeSketchId?: string | null;
+  showSketchBackground?: boolean;
   baselineSurveyId?: string;
   showPointIds: boolean;
   showSetupIds: boolean;
   showSightLines: boolean;
+  showStructureLines?: boolean;
+  showLateralVectors?: boolean;
+  graphSettings?: Survey3dGraphSettings;
   triggers: LevellingTriggerLevel[];
 }
 

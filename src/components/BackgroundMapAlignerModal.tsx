@@ -27,6 +27,9 @@ interface BackgroundMapAlignerModalProps {
   referenceLines: LevellingReferenceLine[];
   onApply: (patch: Partial<LevellingBackgroundMap>, updatedName?: string) => void;
   onClose: () => void;
+  title?: string;
+  subtitle?: string;
+  applyButtonLabel?: string;
 }
 
 type ActiveMarker = 'refA' | 'photoA' | 'refB' | 'photoB';
@@ -47,6 +50,9 @@ export function BackgroundMapAlignerModal({
   referenceLines,
   onApply,
   onClose,
+  title = '2-Point CAD / Survey Grid → Photo Aligner',
+  subtitle = 'Click 2 matching corners (e.g. building corners or road junctions) on both sides — scales uniformly & rotates with zero stretching',
+  applyButtonLabel = 'Apply Alignment & Show on 3D Sketch',
 }: BackgroundMapAlignerModalProps) {
   const usableReferenceMaps = useMemo(
     () => referenceMaps.filter((m) => m.id !== targetMap.id),
@@ -305,10 +311,10 @@ export function BackgroundMapAlignerModal({
                 id="two-point-aligner-title"
                 className="text-sm sm:text-base font-bold text-slate-900 truncate"
               >
-                2-Point CAD / Survey Grid → Photo Aligner
+                {title}
               </h2>
               <p className="text-[11px] text-slate-600 truncate">
-                Click 2 matching corners (e.g. building corners or road junctions) on both sides — scales uniformly &amp; rotates with zero stretching
+                {subtitle}
               </p>
             </div>
           </div>
@@ -842,7 +848,7 @@ export function BackgroundMapAlignerModal({
               className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 text-xs sm:text-sm font-bold text-white hover:bg-emerald-700 disabled:bg-slate-300"
             >
               <Check className="w-4 h-4" />
-              <span>Apply Alignment &amp; Show on 3D Sketch</span>
+              <span>{applyButtonLabel}</span>
             </button>
           </div>
         </div>

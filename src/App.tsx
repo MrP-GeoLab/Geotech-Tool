@@ -1205,12 +1205,23 @@ export default function App() {
           })),
         ];
 
+        const dstLines = dstData.structureLines ?? [];
+        const existingLineIds = new Set(dstLines.map((l) => l.id));
+        const mergedStructureLines = [
+          ...dstLines,
+          ...(srcData.structureLines ?? []).map((l) => ({
+            ...l,
+            id: existingLineIds.has(l.id) ? `s3d-wall-${crypto.randomUUID()}` : l.id,
+          })),
+        ];
+
         nextTargetData = {
           ...dstData,
           setups: mergedSetups,
           points: mergedPoints,
           surveys: mergedSurveys,
           sketches: mergedSketches,
+          structureLines: mergedStructureLines,
           activeSketchId:
             dstData.activeSketchId ??
             srcData.activeSketchId ??

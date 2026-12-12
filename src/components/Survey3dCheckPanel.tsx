@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Crosshair,
+  Info,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
@@ -17,9 +18,14 @@ import {
   Survey3dPoint,
 } from '../types/extensometer';
 import {
+  MISSING_READING_PRESETS,
+  computeLateralMovementMm,
+  computePointPerpendicularMm,
   getEffectiveBaselineSurvey3d,
   getIntegerPrefixWithDot,
   getPointCoordFromEpoch,
+  getPointMissingNoteFromEpoch,
+  resolvePointStructureLine,
 } from '../utils/survey3dUtils';
 import { evaluateDisplacementColor } from '../utils/levellingUtils';
 import {
@@ -27,6 +33,7 @@ import {
   roundPrecision,
   toLocalDateTimeInputValue,
 } from '../utils/calculations';
+import { FormulaTopic, Survey3dFormulaModal } from './Survey3dFormulaModal';
 
 interface Survey3dCheckPanelProps {
   data: ProjectSurvey3dData;
@@ -169,6 +176,20 @@ export function Survey3dCheckPanel({
     return out;
   });
 
+  const [missingNotes, setMissingNotes] = useState<Record<string, string>>(() => {
+    const out: Record<string, string> = {};
+    const existing = initialResumeEpochId
+      ? sortedSurveys.find((s) => s.id === initialResumeEpochId)
+      : null;
+    if (existing) {
+      for (const pt of data.points) {
+        const note = getPointMissingNoteFromEpoch(existing, pt);
+        if (note) out[pt.pointId] = note;
+      }
+    }
+    return out;
+  });
+
   const [focusedPointId, setFocusedPointId] = useState<string>(
     () => selectedPointId || data.points[0]?.id || ''
   );
@@ -176,6 +197,7 @@ export function Survey3dCheckPanel({
   const [setupFilter, setSetupFilter] = useState<string>('ALL');
   const [filterMode, setFilterMode] = useState<CheckFilterMode>('all');
   const [warnThresholdMm, setWarnThresholdMm] = useState<number>(10);
+  const [formulaModalTopic, setFormulaModalTopic] = useState<FormulaTopic | null>(null);
 
   const eInputRef = useRef<HTMLInputElement | null>(null);
   const syncedResumeIdRef = useRef<string | null>(initialResumeEpochId);
@@ -196,6 +218,7 @@ export function Survey3dCheckPanel({
     const idx = sortedSurveys.findIndex((s) => s.id === found.id);
     const prevEp = idx > 0 ? sortedSurveys[idx - 1] : null;
     const nextDrafts: Record<string, DraftCoordStrings> = {};
+    const nextNotes: Record<string, string> = {};
     for (const pt of data.points) {
       const saved = getPointCoordFromEpoch(found, pt);
       if (saved) {
@@ -210,9 +233,12 @@ export function Survey3dCheckPanel({
           prevEp,
           baselineSurvey
         );
+        const note = getPointMissingNoteFromEpoch(found, pt);
+        if (note) nextNotes[pt.pointId] = note;
       }
     }
     setDrafts(nextDrafts);
+    setMissingNotes(nextNotes);
   }, [initialResumeEpochId, sortedSurveys, data.points, baselineSurvey]);
 
   // Ensure any newly added points get pre-filled dot prefixes
@@ -362,6 +388,11 @@ export function Survey3dCheckPanel({
         }
       }
 
+      const dBaseLateralMm = computeLateralMovementMm(dBaseE, dBaseN).lateralMm;
+      const assignedLine = resolvePointStructureLine(pt, data.structureLines);
+      const dBasePerpMm = computePointPerpendicularMm(dBaseE, dBaseN, assignedLine).perpMm;
+      const missingNote = !isComplete ? (missingNotes[pt.pointId] || '').trim() : '';
+
       return {
         point: pt,
         draft,
@@ -370,6 +401,7 @@ export function Survey3dCheckPanel({
         zVal,
         isComplete,
         hasAnyInput,
+        missingNote,
         base,
         prev,
         dBaseE,
@@ -378,6 +410,9 @@ export function Survey3dCheckPanel({
         dPrevE,
         dPrevN,
         dPrevZ,
+        dBaseLateralMm,
+        dBasePerpMm,
+        assignedLine,
         trig,
         isFlagged,
         near1mRollover,
@@ -386,7 +421,9 @@ export function Survey3dCheckPanel({
     });
   }, [
     data.points,
+    data.structureLines,
     drafts,
+    missingNotes,
     previousSurvey,
     baselineSurvey,
     hmConfig,
@@ -419,8 +456,8 @@ export function Survey3dCheckPanel({
           );
         if (!matchesId && !matchesName) return false;
       }
-      if (filterMode === 'pending') return !ev.isComplete;
-      if (filterMode === 'checked') return ev.isComplete;
+      if (filterMode === 'pending') return !ev.isComplete && !ev.missingNote;
+      if (filterMode === 'checked') return ev.isComplete || Boolean(ev.missingNote);
       if (filterMode === 'flagged') return ev.isFlagged;
       return true;
     });
@@ -432,8 +469,12 @@ export function Survey3dCheckPanel({
     pointEvaluations[0] ??
     null;
 
-  const commitDraftsToEpoch = (nextDrafts: Record<string, DraftCoordStrings>) => {
+  const commitDraftsToEpoch = (
+    nextDrafts: Record<string, DraftCoordStrings>,
+    nextMissingNotes: Record<string, string> = missingNotes
+  ) => {
     const coordsByPointId: Record<string, Survey3dCoordValue | null> = {};
+    const cleanMissingNotes: Record<string, string> = {};
     let completeCount = 0;
 
     for (const pt of data.points) {
@@ -448,10 +489,17 @@ export function Survey3dCheckPanel({
           elevation: roundPrecision(z, 4),
         };
         completeCount += 1;
+      } else {
+        const note = (nextMissingNotes[pt.pointId] || '').trim();
+        if (note) {
+          coordsByPointId[pt.pointId] = null;
+          cleanMissingNotes[pt.pointId] = note;
+        }
       }
     }
 
-    if (completeCount === 0 && !runEpochId) {
+    const missingCount = Object.keys(cleanMissingNotes).length;
+    if (completeCount === 0 && missingCount === 0 && !runEpochId) {
       return;
     }
 
@@ -469,6 +517,8 @@ export function Survey3dCheckPanel({
       operator: runOperator.trim() || undefined,
       setupId: runSetupId || undefined,
       coordsByPointId,
+      missingNotesByPointId:
+        missingCount > 0 ? cleanMissingNotes : undefined,
     };
 
     onSaveRunEpoch(epoch);
@@ -493,13 +543,44 @@ export function Survey3dCheckPanel({
       [pt.pointId]: updatedPointDraft,
     };
     setDrafts(next);
+
+    const e = parseCoordInput(updatedPointDraft.easting);
+    const n = parseCoordInput(updatedPointDraft.northing);
+    const z = parseCoordInput(updatedPointDraft.elevation);
+    let nextNotes = missingNotes;
+    if ((e !== null || n !== null || z !== null) && missingNotes[pt.pointId]) {
+      nextNotes = { ...missingNotes };
+      delete nextNotes[pt.pointId];
+      setMissingNotes(nextNotes);
+    }
+    if (autoPersist && e !== null && n !== null && z !== null) {
+      commitDraftsToEpoch(next, nextNotes);
+    }
+  };
+
+  const updatePointMissingNote = (
+    pt: Survey3dPoint,
+    noteText: string,
+    autoPersist = true
+  ) => {
+    const nextNotes = { ...missingNotes };
+    const trimmed = noteText;
+    if (trimmed.trim()) {
+      nextNotes[pt.pointId] = trimmed;
+    } else {
+      delete nextNotes[pt.pointId];
+    }
+    setMissingNotes(nextNotes);
+
+    let nextDrafts = drafts;
+    if (trimmed.trim()) {
+      const reset = buildDefaultDraftForPoint(pt, previousSurvey, baselineSurvey);
+      nextDrafts = { ...drafts, [pt.pointId]: reset };
+      setDrafts(nextDrafts);
+    }
+
     if (autoPersist) {
-      const e = parseCoordInput(updatedPointDraft.easting);
-      const n = parseCoordInput(updatedPointDraft.northing);
-      const z = parseCoordInput(updatedPointDraft.elevation);
-      if (e !== null && n !== null && z !== null) {
-        commitDraftsToEpoch(next);
-      }
+      commitDraftsToEpoch(nextDrafts, nextNotes);
     }
   };
 
@@ -520,9 +601,12 @@ export function Survey3dCheckPanel({
   const resetPointToPrefix = (pt: Survey3dPoint) => {
     const reset = buildDefaultDraftForPoint(pt, previousSurvey, baselineSurvey);
     const next = { ...drafts, [pt.pointId]: reset };
+    const nextNotes = { ...missingNotes };
+    delete nextNotes[pt.pointId];
     setDrafts(next);
+    setMissingNotes(nextNotes);
     if (runEpochId) {
-      commitDraftsToEpoch(next);
+      commitDraftsToEpoch(next, nextNotes);
     }
   };
 
@@ -536,6 +620,7 @@ export function Survey3dCheckPanel({
     setRunTimestamp(toLocalDateTimeInputValue());
     setRunLabel('3D Survey Quality Check');
     setDrafts(blank);
+    setMissingNotes({});
     onNotify('Started fresh 3D quality check with integer coordinate prefixes');
   };
 
@@ -550,14 +635,19 @@ export function Survey3dCheckPanel({
       [fromPt.pointId]: resetFrom,
       [toPt.pointId]: vals,
     };
+    const nextNotes = { ...missingNotes };
+    delete nextNotes[toPt.pointId];
     setDrafts(next);
-    commitDraftsToEpoch(next);
+    setMissingNotes(nextNotes);
+    commitDraftsToEpoch(next, nextNotes);
     setFocusedPointId(toPt.id);
     onSelectPointId(toPt.id);
     onNotify(`Moved coordinate check from ${fromPt.pointId} to ${toPt.pointId}`);
   };
 
-  const completeCount = pointEvaluations.filter((e) => e.isComplete).length;
+  const completeCount = pointEvaluations.filter(
+    (e) => e.isComplete || Boolean(e.missingNote)
+  ).length;
   const flaggedCount = pointEvaluations.filter((e) => e.isFlagged).length;
 
   const moveFocus = (dir: -1 | 1) => {
@@ -573,13 +663,13 @@ export function Survey3dCheckPanel({
   };
 
   const saveAndNextPending = () => {
-    commitDraftsToEpoch(drafts);
+    commitDraftsToEpoch(drafts, missingNotes);
     if (filteredEvaluations.length === 0) return;
     const curIdx = filteredEvaluations.findIndex((e) => e.point.id === focusedPointId);
     for (let step = 1; step <= filteredEvaluations.length; step++) {
       const cand =
         filteredEvaluations[(Math.max(0, curIdx) + step) % filteredEvaluations.length];
-      if (!cand.isComplete) {
+      if (!cand.isComplete && !cand.missingNote) {
         setFocusedPointId(cand.point.id);
         onSelectPointId(cand.point.id);
         requestAnimationFrame(() => {
@@ -1017,6 +1107,53 @@ export function Survey3dCheckPanel({
             </div>
           )}
 
+          {/* No Reading Reason / Note */}
+          <div className="rounded-xl border border-amber-200/80 bg-amber-50/40 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-bold text-slate-800">
+                No Reading Reason (if prism cannot be read)
+              </label>
+              {activeEval.missingNote && (
+                <button
+                  type="button"
+                  onClick={() => updatePointMissingNote(activeEval.point, '', true)}
+                  className="text-[11px] font-semibold text-rose-700 hover:underline"
+                >
+                  Clear Note
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={missingNotes[activeEval.point.pointId] ?? ''}
+                onChange={(e) =>
+                  updatePointMissingNote(activeEval.point, e.target.value, true)
+                }
+                placeholder="e.g. Prism obstructed"
+                className="flex-1 min-w-[200px] min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-amber-600 focus:outline-none"
+              />
+              <div className="flex flex-wrap items-center gap-1">
+                {MISSING_READING_PRESETS.slice(0, 3).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() =>
+                      updatePointMissingNote(activeEval.point, preset, true)
+                    }
+                    className={`min-h-[30px] rounded-lg border px-2 text-[11px] font-semibold ${
+                      activeEval.missingNote === preset
+                        ? 'border-amber-600 bg-amber-600 text-white'
+                        : 'border-amber-200 bg-white text-amber-900 hover:bg-amber-50'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
           <div className="flex justify-end">
             <button
               type="button"
@@ -1069,6 +1206,10 @@ export function Survey3dCheckPanel({
                       style={{ backgroundColor: ev.trig.hex }}
                     >
                       {ev.isFlagged ? `Warn · ${ev.trig.triggerLabel}` : ev.trig.triggerLabel}
+                    </span>
+                  ) : ev.missingNote ? (
+                    <span className="rounded-md bg-amber-100 border border-amber-300 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                      {ev.missingNote}
                     </span>
                   ) : (
                     <span className="text-[11px] font-semibold text-slate-400">
@@ -1128,6 +1269,32 @@ export function Survey3dCheckPanel({
                   </div>
                 </div>
 
+                <div
+                  className="flex items-center gap-1.5"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <input
+                    type="text"
+                    value={missingNotes[ev.point.pointId] ?? ''}
+                    onChange={(e) =>
+                      updatePointMissingNote(ev.point, e.target.value, true)
+                    }
+                    placeholder="No reading note (e.g. Prism obstructed)..."
+                    className="flex-1 min-h-[32px] rounded-lg border border-slate-200 bg-slate-50 px-2 text-[11px] text-slate-800"
+                  />
+                  {!ev.missingNote && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePointMissingNote(ev.point, 'Prism obstructed', true)
+                      }
+                      className="min-h-[32px] shrink-0 rounded-lg border border-amber-300 bg-amber-50 px-2 text-[10px] font-semibold text-amber-900"
+                    >
+                      Obstructed
+                    </button>
+                  )}
+                </div>
+
                 {ev.hasAnyInput && (
                   <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono text-slate-700 bg-slate-50 rounded-lg p-2">
                     <div>
@@ -1135,8 +1302,9 @@ export function Survey3dCheckPanel({
                       E {fmtMm(ev.dBaseE)} · N {fmtMm(ev.dBaseN)} · Z {fmtMm(ev.dBaseZ)}
                     </div>
                     <div>
-                      <span className="font-sans text-slate-500">Δ Prev: </span>
-                      E {fmtMm(ev.dPrevE)} · N {fmtMm(ev.dPrevN)} · Z {fmtMm(ev.dPrevZ)}
+                      <span className="font-sans text-slate-500">Lat / Perp: </span>
+                      {ev.dBaseLateralMm !== null ? `${ev.dBaseLateralMm.toFixed(1)}mm` : '—'}
+                      {ev.dBasePerpMm !== null ? ` / ${fmtMm(ev.dBasePerpMm)}mm` : ''}
                     </div>
                   </div>
                 )}
@@ -1155,7 +1323,34 @@ export function Survey3dCheckPanel({
                 <th className="px-2 py-2.5">Northing (m)</th>
                 <th className="px-2 py-2.5">Elevation (m)</th>
                 <th className="px-2 py-2.5 text-right">ΔE / ΔN / ΔZ vs Base (mm)</th>
+                <th className="px-2 py-2.5 text-right">
+                  <span className="inline-flex items-center justify-end gap-1">
+                    <span>Lateral</span>
+                    <button
+                      type="button"
+                      onClick={() => setFormulaModalTopic('lateral')}
+                      title="View Lateral formula"
+                      className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-sky-100 text-sky-800 hover:bg-sky-200"
+                    >
+                      <Info className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  </span>
+                </th>
+                <th className="px-2 py-2.5 text-right">
+                  <span className="inline-flex items-center justify-end gap-1">
+                    <span>Perp</span>
+                    <button
+                      type="button"
+                      onClick={() => setFormulaModalTopic('perpendicular')}
+                      title="View Perpendicular formula"
+                      className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-violet-100 text-violet-800 hover:bg-violet-200"
+                    >
+                      <Info className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  </span>
+                </th>
                 <th className="px-2 py-2.5 text-right">ΔE / ΔN / ΔZ vs Prev (mm)</th>
+                <th className="px-2 py-2.5">No Reading Note</th>
                 <th className="px-3 py-2.5 text-center">Status</th>
               </tr>
             </thead>
@@ -1229,10 +1424,30 @@ export function Survey3dCheckPanel({
                         ? `${fmtMm(ev.dBaseE)} / ${fmtMm(ev.dBaseN)} / ${fmtMm(ev.dBaseZ)}`
                         : '—'}
                     </td>
+                    <td className="px-2 py-2 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                      {ev.dBaseLateralMm !== null ? `${ev.dBaseLateralMm.toFixed(1)}` : '—'}
+                    </td>
+                    <td className="px-2 py-2 text-right font-mono font-bold text-violet-950 whitespace-nowrap">
+                      {ev.dBasePerpMm !== null ? fmtMm(ev.dBasePerpMm) : '—'}
+                    </td>
                     <td className="px-2 py-2 text-right font-mono text-slate-700 whitespace-nowrap">
                       {ev.hasAnyInput
                         ? `${fmtMm(ev.dPrevE)} / ${fmtMm(ev.dPrevN)} / ${fmtMm(ev.dPrevZ)}`
                         : '—'}
+                    </td>
+                    <td
+                      className="px-2 py-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        type="text"
+                        value={missingNotes[ev.point.pointId] ?? ''}
+                        onChange={(e) =>
+                          updatePointMissingNote(ev.point, e.target.value, true)
+                        }
+                        placeholder="e.g. Prism obstructed"
+                        className="w-36 min-h-[32px] rounded-lg border border-slate-200 bg-white px-2 text-[11px] text-slate-800"
+                      />
                     </td>
                     <td className="px-3 py-2 text-center">
                       {ev.isComplete ? (
@@ -1241,6 +1456,10 @@ export function Survey3dCheckPanel({
                           style={{ backgroundColor: ev.trig.hex }}
                         >
                           {ev.isFlagged ? `Warn (${ev.trig.triggerLabel})` : ev.trig.triggerLabel}
+                        </span>
+                      ) : ev.missingNote ? (
+                        <span className="inline-block rounded-md bg-amber-100 border border-amber-300 px-2 py-0.5 text-[11px] font-bold text-amber-900 max-w-[130px] truncate">
+                          {ev.missingNote}
                         </span>
                       ) : (
                         <span className="text-[11px] font-semibold text-slate-400">
@@ -1255,6 +1474,15 @@ export function Survey3dCheckPanel({
           </table>
         </div>
       </div>
+
+      {formulaModalTopic && (
+        <Survey3dFormulaModal
+          topic={formulaModalTopic}
+          structureLines={data.structureLines ?? []}
+          onClose={() => setFormulaModalTopic(null)}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 }

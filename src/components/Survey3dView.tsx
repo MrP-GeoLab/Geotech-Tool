@@ -1,4 +1,4 @@
-import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -6,10 +6,13 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Compass,
+  Eye,
+  EyeOff,
   FileDown,
   FileSpreadsheet,
   FileUp,
   FolderPlus,
+  Info,
   LineChart,
   MapPin,
   Pencil,
@@ -29,13 +32,19 @@ import {
   Survey3dSetup,
 } from '../types/extensometer';
 import {
+  MISSING_READING_PRESETS,
   ParsedSurvey3dUploadResult,
   SURVEY3D_SETUP_PALETTE,
+  computeLateralMovementMm,
+  computePointPerpendicularMm,
   computeSurvey3dDisplacements,
   createDefaultSurvey3dData,
   createSampleSurvey3dData,
+  getPointCoordFromEpoch,
+  getPointMissingNoteFromEpoch,
   parseSurvey3dCoordinatesExcel,
   parseSurvey3dEpochsExcel,
+  resolvePointStructureLine,
   sortSurvey3dEpochsChronologically,
 } from '../utils/survey3dUtils';
 import { normalizePointKey } from '../utils/levellingUtils';
@@ -43,12 +52,18 @@ import { formatDateTimeShort, roundPrecision } from '../utils/calculations';
 import {
   downloadSurvey3dCoordinatesTemplateExcel,
   downloadSurvey3dEpochsTemplateExcel,
+  exportSurvey3dPositionTableToExcel,
   exportSurvey3dToExcel,
 } from '../utils/excel';
-import { exportSurvey3dReportPdf } from '../utils/schematicExport';
+import {
+  Survey3dGraphAxis,
+  Survey3dPdfReportSections,
+  exportSurvey3dReportPdf,
+} from '../utils/schematicExport';
 import { Survey3dMapAndSketches } from './Survey3dMapAndSketches';
 import { Survey3dGraphsView } from './Survey3dGraphsView';
 import { Survey3dCheckPanel } from './Survey3dCheckPanel';
+import { FormulaTopic, Survey3dFormulaModal } from './Survey3dFormulaModal';
 
 interface Survey3dViewProps {
   project: Project;
@@ -72,6 +87,28 @@ function fmtMm(v: number | null): string {
   return `${v >= 0 ? '+' : ''}${v.toFixed(1)}`;
 }
 
+function fmtMatrixDiffMm(v: number | null): string {
+  if (v === null || !Number.isFinite(v)) return '—';
+  if (Math.abs(v - Math.round(v)) < 0.05) {
+    const rounded = Math.round(v);
+    return rounded === 0 ? '0' : String(rounded);
+  }
+  return v.toFixed(1);
+}
+
+function formatDotDate(timestamp: string | undefined, includeTime = false): string {
+  if (!timestamp) return '—';
+  const d = new Date(timestamp);
+  if (Number.isNaN(d.getTime())) return timestamp;
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  if (!includeTime) return `${dd}.${mm}.${yyyy}`;
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}.${mm}.${yyyy} ${hh}:${min}`;
+}
+
 export function Survey3dView({
   project,
   projects,
@@ -91,12 +128,42 @@ export function Survey3dView({
   const [selectedSurveyId, setSelectedSurveyId] = useState<string>('');
   const [selectedPointId, setSelectedPointId] = useState<string | null>(null);
   const [resumeEpochId, setResumeEpochId] = useState<string | null>(null);
+  const [formulaModalTopic, setFormulaModalTopic] = useState<FormulaTopic | null>(null);
 
   const [hiddenSetNames, setHiddenSetNames] = useState<Set<string>>(() => new Set());
   const [hiddenSinglePointIds, setHiddenSinglePointIds] = useState<Set<string>>(
     () => new Set()
   );
   const [hiddenSurveyIds, setHiddenSurveyIds] = useState<Set<string>>(() => new Set());
+  const [showTableCoords, setShowTableCoords] = useState<boolean>(true);
+  const [showLateralMovement, setShowLateralMovement] = useState<boolean>(false);
+  const [showPerpMovement, setShowPerpMovement] = useState<boolean>(false);
+
+  // Missing-reading note inline editor modal state
+  const [editingMissingNote, setEditingMissingNote] = useState<{
+    epochId: string;
+    pointId: string;
+    pointLabel: string;
+    setLabel: string;
+    note: string;
+  } | null>(null);
+
+  // PDF Report section chooser modal state
+  const [pdfOptionsModalOpen, setPdfOptionsModalOpen] = useState<boolean>(false);
+  const [pdfExporting, setPdfExporting] = useState<boolean>(false);
+  const [pdfSections, setPdfSections] = useState<Survey3dPdfReportSections>({
+    includeMetadataSummary: true,
+    includeMapSnapshot: true,
+    includeGraphs: true,
+    graphAxes: ['easting', 'northing', 'elevation', 'lateral'],
+    includeDisplacementsSummary: true,
+    includeFormulasReference: true,
+    includePositionMonitoringTable: true,
+    includePositionTableCoords: true,
+    includePositionTableLateral: false,
+    includePositionTablePerp: false,
+    includeChronologicalHistory: true,
+  });
 
   // Project controls
   const [showNewProjForm, setShowNewProjForm] = useState(false);
@@ -168,6 +235,41 @@ export function Survey3dView({
     () => computeSurvey3dDisplacements(data, effectiveSelectedSurveyId || undefined),
     [data, effectiveSelectedSurveyId]
   );
+
+  const hasDuplicateSurveyDay = useMemo(() => {
+    const seen = new Set<string>();
+    for (const s of sortedSurveys) {
+      const d = new Date(s.timestamp);
+      if (Number.isNaN(d.getTime())) continue;
+      const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+      if (seen.has(key)) return true;
+      seen.add(key);
+    }
+    return false;
+  }, [sortedSurveys]);
+
+  const matrixTargetSets = useMemo(() => {
+    const visibleTimeline = sortedSurveys.filter((s) => !hiddenSurveyIds.has(s.id));
+    const idxSelected = effectiveSelectedSurveyId
+      ? visibleTimeline.findIndex((s) => s.id === effectiveSelectedSurveyId)
+      : -1;
+    const timeline =
+      idxSelected >= 0 ? visibleTimeline.slice(0, idxSelected + 1) : visibleTimeline;
+    const nonBase = timeline.filter((s) => s.id !== computed.baselineSurvey?.id);
+    return nonBase.slice(-3).map((epoch) => {
+      const idx = timeline.findIndex((s) => s.id === epoch.id);
+      const prevEpoch =
+        idx > 0
+          ? timeline[idx - 1]
+          : computed.baselineSurvey && computed.baselineSurvey.id !== epoch.id
+          ? computed.baselineSurvey
+          : null;
+      const showPrev = Boolean(
+        prevEpoch && prevEpoch.id !== computed.baselineSurvey?.id
+      );
+      return { epoch, prevEpoch, showPrev };
+    });
+  }, [sortedSurveys, hiddenSurveyIds, effectiveSelectedSurveyId, computed.baselineSurvey]);
 
   const effectiveHiddenPointIds = useMemo(() => {
     const set = new Set<string>(hiddenSinglePointIds);
@@ -367,6 +469,10 @@ export function Survey3dView({
       label: parsed.epochs.length === 1 ? singleLabel : ep.suggestedLabel,
       operator: operator.trim() || undefined,
       coordsByPointId: { ...ep.coordsByPointId },
+      missingNotesByPointId:
+        ep.missingNotesByPointId && Object.keys(ep.missingNotesByPointId).length > 0
+          ? { ...ep.missingNotesByPointId }
+          : undefined,
     }));
 
     updateData((prev) => {
@@ -574,6 +680,100 @@ export function Survey3dView({
         baselineSurveyId: prev.baselineSurveyId ?? sorted[0]?.id,
       };
     });
+  };
+
+  const saveMissingNoteForEpochPoint = (
+    epochId: string,
+    pointId: string,
+    noteText: string
+  ) => {
+    const trimmed = noteText.trim();
+    const normTarget = normalizePointKey(pointId);
+    updateData((prev) => ({
+      ...prev,
+      surveys: prev.surveys.map((sv) => {
+        if (sv.id !== epochId) return sv;
+        const nextNotes: Record<string, string> = {
+          ...(sv.missingNotesByPointId ?? {}),
+        };
+        for (const k of Object.keys(nextNotes)) {
+          if (normalizePointKey(k) === normTarget && k !== pointId) {
+            delete nextNotes[k];
+          }
+        }
+        if (trimmed) {
+          nextNotes[pointId] = trimmed;
+        } else {
+          delete nextNotes[pointId];
+        }
+        return {
+          ...sv,
+          missingNotesByPointId:
+            Object.keys(nextNotes).length > 0 ? nextNotes : undefined,
+        };
+      }),
+    }));
+    onNotify(
+      trimmed
+        ? `Saved note "${trimmed}" for ${pointId}`
+        : `Cleared no-reading note for ${pointId}`
+    );
+  };
+
+  const openPdfChooserModal = () => {
+    const hasWalls = (data.structureLines ?? []).length > 0;
+    setPdfSections((prev) => ({
+      ...prev,
+      graphAxes:
+        prev.graphAxes && prev.graphAxes.length > 0
+          ? hasWalls
+            ? prev.graphAxes
+            : prev.graphAxes.filter((ax) => ax !== 'perpendicular')
+          : [
+              'easting',
+              'northing',
+              'elevation',
+              'lateral',
+              ...(hasWalls ? (['perpendicular'] as const) : []),
+            ],
+      includePositionTableCoords: showTableCoords,
+      includePositionTableLateral: showLateralMovement,
+      includePositionTablePerp: showPerpMovement,
+    }));
+    setPdfOptionsModalOpen(true);
+  };
+
+  const handleConfirmPdfExport = async () => {
+    setPdfExporting(true);
+    try {
+      const freshSnap = pdfSections.includeMapSnapshot
+        ? await mapCaptureFnRef.current?.()
+        : null;
+      const snap = pdfSections.includeMapSnapshot
+        ? freshSnap || lastMapSnapshotRef.current
+        : null;
+      const res = await exportSurvey3dReportPdf({
+        projectId: project.id,
+        projectName: project.name,
+        client: project.client,
+        survey3d: data,
+        selectedSurveyId: effectiveSelectedSurveyId,
+        mapSnapshotDataUrl: snap,
+        hiddenPointIds: effectiveHiddenPointIds,
+        hiddenSurveyIds,
+        includeTableCoords:
+          pdfSections.includePositionTableCoords ?? showTableCoords,
+        includeTableLateral:
+          pdfSections.includePositionTableLateral ?? showLateralMovement,
+        includeTablePerp:
+          pdfSections.includePositionTablePerp ?? showPerpMovement,
+        sections: pdfSections,
+      });
+      setPdfOptionsModalOpen(false);
+      onNotify(res.message);
+    } finally {
+      setPdfExporting(false);
+    }
   };
 
   const otherProjects = projects.filter((p) => p.id !== project.id);
@@ -897,7 +1097,12 @@ export function Survey3dView({
                 project,
                 data,
                 'recent',
-                effectiveSelectedSurveyId
+                effectiveSelectedSurveyId,
+                {
+                  includeTableCoords: showTableCoords,
+                  includeTableLateral: showLateralMovement,
+                  includeTablePerp: showPerpMovement,
+                }
               );
               onNotify(res.message);
             }}
@@ -915,7 +1120,12 @@ export function Survey3dView({
                 project,
                 data,
                 'all',
-                effectiveSelectedSurveyId
+                effectiveSelectedSurveyId,
+                {
+                  includeTableCoords: showTableCoords,
+                  includeTableLateral: showLateralMovement,
+                  includeTablePerp: showPerpMovement,
+                }
               );
               onNotify(res.message);
             }}
@@ -928,21 +1138,7 @@ export function Survey3dView({
           <button
             type="button"
             disabled={data.points.length === 0}
-            onClick={async () => {
-              const freshSnap = await mapCaptureFnRef.current?.();
-              const snap = freshSnap || lastMapSnapshotRef.current;
-              const res = await exportSurvey3dReportPdf({
-                projectId: project.id,
-                projectName: project.name,
-                client: project.client,
-                survey3d: data,
-                selectedSurveyId: effectiveSelectedSurveyId,
-                mapSnapshotDataUrl: snap,
-                hiddenPointIds: effectiveHiddenPointIds,
-                hiddenSurveyIds,
-              });
-              onNotify(res.message);
-            }}
+            onClick={openPdfChooserModal}
             className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 text-xs sm:text-sm font-semibold text-white hover:bg-sky-700 disabled:bg-slate-300"
           >
             <FileDown className="w-4 h-4" aria-hidden="true" />
@@ -1074,7 +1270,7 @@ export function Survey3dView({
         />
       )}
 
-      {/* TAB 3: E, N, Elevation Displacement Graphs */}
+      {/* TAB 3: E, N, Elevation, Lateral & Perpendicular Displacement Graphs */}
       {activeTab === 'graphs' && (
         <Survey3dGraphsView
           project={project}
@@ -1089,6 +1285,9 @@ export function Survey3dView({
           onHideAllPoints={hideAllPoints}
           onUpdateTriggers={(triggers) =>
             updateData((prev) => ({ ...prev, triggers }))
+          }
+          onUpdateGraphSettings={(graphSettings) =>
+            updateData((prev) => ({ ...prev, graphSettings }))
           }
           onNotify={onNotify}
         />
@@ -1301,6 +1500,76 @@ export function Survey3dView({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => setShowTableCoords((v) => !v)}
+                  className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                    showTableCoords
+                      ? 'border-sky-300 bg-sky-50 text-sky-900'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {showTableCoords ? (
+                    <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>{showTableCoords ? 'Hide Coordinates' : 'Show Coordinates'}</span>
+                </button>
+                <div className="inline-flex items-center rounded-lg border border-slate-300 overflow-hidden bg-white">
+                  <button
+                    type="button"
+                    onClick={() => setShowLateralMovement((v) => !v)}
+                    className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 text-xs font-semibold transition-colors ${
+                      showLateralMovement
+                        ? 'bg-sky-50 text-sky-900'
+                        : 'bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {showLateralMovement ? (
+                      <Eye className="w-3.5 h-3.5 text-sky-700" aria-hidden="true" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                    )}
+                    <span>Lateral Movement: {showLateralMovement ? 'ON' : 'OFF'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFormulaModalTopic('lateral')}
+                    title="View Lateral movement formula"
+                    aria-label="View Lateral movement formula"
+                    className="min-h-[36px] inline-flex items-center justify-center border-l border-slate-200 px-2 text-sky-700 hover:bg-sky-50"
+                  >
+                    <Info className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="inline-flex items-center rounded-lg border border-slate-300 overflow-hidden bg-white">
+                  <button
+                    type="button"
+                    onClick={() => setShowPerpMovement((v) => !v)}
+                    className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 text-xs font-semibold transition-colors ${
+                      showPerpMovement
+                        ? 'bg-violet-50 text-violet-900'
+                        : 'bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {showPerpMovement ? (
+                      <Eye className="w-3.5 h-3.5 text-violet-700" aria-hidden="true" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                    )}
+                    <span>Perpendicular: {showPerpMovement ? 'ON' : 'OFF'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFormulaModalTopic('perpendicular')}
+                    title="View Perpendicular movement formula & sign convention"
+                    aria-label="View Perpendicular movement formula"
+                    className="min-h-[36px] inline-flex items-center justify-center border-l border-slate-200 px-2 text-violet-700 hover:bg-violet-50"
+                  >
+                    <Info className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+                <button
+                  type="button"
                   onClick={async () => {
                     const res = await downloadSurvey3dCoordinatesTemplateExcel();
                     onNotify(res.message);
@@ -1464,115 +1733,552 @@ export function Survey3dView({
             )}
 
             {computed.rows.length > 0 && (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-100 text-[11px] font-bold text-slate-700">
-                      <th className="px-3 py-2.5">Point ID</th>
-                      <th className="px-2 py-2.5">Set</th>
-                      <th className="px-2 py-2.5">Assigned Setup(s)</th>
-                      <th className="px-2 py-2.5 text-right">
-                        ΔE Base (mm)
-                        <div className="font-normal text-[10px] text-slate-500">
-                          {computed.baselineSurvey
-                            ? formatDateTimeShort(computed.baselineSurvey.timestamp)
-                            : 'Base'}
-                        </div>
-                      </th>
-                      <th className="px-2 py-2.5 text-right">ΔN Base (mm)</th>
-                      <th className="px-2 py-2.5 text-right">ΔElev Base (mm)</th>
-                      <th className="px-2 py-2.5 text-right">
-                        ΔE / ΔN / ΔZ Prev (mm)
-                        <div className="font-normal text-[10px] text-slate-500">
-                          {computed.previousSurvey
-                            ? formatDateTimeShort(computed.previousSurvey.timestamp)
-                            : '—'}
-                        </div>
-                      </th>
-                      <th className="px-2 py-2.5 text-center">Status</th>
-                      <th className="px-3 py-2.5 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {computed.rows.map((r) => {
-                      const assignedNames = (r.point.assignedSetupIds ?? [])
-                        .map(
-                          (id) =>
-                            data.setups.find(
-                              (s) =>
-                                s.id === id ||
-                                s.name.trim().toLowerCase() ===
-                                  id.trim().toLowerCase()
-                            )?.name ?? id
-                        )
-                        .join(', ');
-
-                      return (
-                        <tr key={r.point.id} className="hover:bg-slate-50">
-                          <td className="px-3 py-2 font-mono font-bold text-slate-900">
-                            {r.point.pointId}
-                          </td>
-                          <td className="px-2 py-2 text-slate-600">{r.point.setName}</td>
-                          <td className="px-2 py-2 text-slate-600">
-                            {assignedNames || (
-                              <span className="text-slate-400">Unassigned</span>
-                            )}
-                          </td>
-                          <td className="px-2 py-2 text-right font-mono">
-                            {fmtMm(r.deltaBaseEastingMm)}
-                          </td>
-                          <td className="px-2 py-2 text-right font-mono">
-                            {fmtMm(r.deltaBaseNorthingMm)}
-                          </td>
-                          <td className="px-2 py-2 text-right font-mono">
-                            {fmtMm(r.deltaBaseElevMm)}
-                          </td>
-                          <td className="px-2 py-2 text-right font-mono text-slate-600 whitespace-nowrap">
-                            {computed.previousSurvey
-                              ? `${fmtMm(r.deltaPrevEastingMm)} / ${fmtMm(
-                                  r.deltaPrevNorthingMm
-                                )} / ${fmtMm(r.deltaPrevElevMm)}`
-                              : '—'}
-                          </td>
-                          <td className="px-2 py-2 text-center">
-                            <span
-                              className="inline-block rounded-md px-2 py-0.5 text-[11px] font-bold text-white"
-                              style={{ backgroundColor: r.triggerHex }}
-                            >
-                              {r.triggerLabel}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2 text-right">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => openAddPointForm(r.point)}
-                                className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-slate-900"
-                              >
-                                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  updateData((prev) => ({
-                                    ...prev,
-                                    points: prev.points.filter(
-                                      (p) => p.id !== r.point.id
-                                    ),
-                                  }));
-                                  onNotify(`Removed prism ${r.point.pointId}`);
-                                }}
-                                className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-lg border border-rose-200 bg-white text-rose-600 hover:bg-rose-50"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 tracking-tight">
+                      3D Position Monitoring
+                    </h3>
+                    <span className="text-[11px] text-slate-500">
+                      Showing Base readings
+                      {matrixTargetSets.length > 0
+                        ? ` + last ${matrixTargetSets.length} set${
+                            matrixTargetSets.length === 1 ? '' : 's'
+                          }`
+                        : ''}
+                      {!showTableCoords ? ' (coordinates hidden)' : ''} · Click missing cells to add/edit no-reading notes
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await exportSurvey3dPositionTableToExcel(
+                        project,
+                        data,
+                        effectiveSelectedSurveyId,
+                        {
+                          includeTableCoords: showTableCoords,
+                          includeTableLateral: showLateralMovement,
+                          includeTablePerp: showPerpMovement,
+                        }
                       );
-                    })}
-                  </tbody>
-                </table>
+                      onNotify(res.message);
+                    }}
+                    className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                    <span>Export Table (.xlsx)</span>
+                  </button>
+                </div>
+                <div className="overflow-x-auto rounded-lg border border-slate-300">
+                  <table className="w-full text-[11px] border-collapse bg-white">
+                    <thead>
+                      {/* Tier 1: Section Groups */}
+                      <tr className="bg-slate-100 text-slate-900 font-bold">
+                        <th
+                          rowSpan={3}
+                          className="border border-slate-700 px-2.5 py-2 text-center align-middle whitespace-nowrap"
+                        >
+                          Monitoring Point ID
+                        </th>
+                        <th
+                          rowSpan={3}
+                          className="border border-slate-700 px-2.5 py-2 text-center align-middle whitespace-nowrap"
+                        >
+                          Description
+                        </th>
+                        {showTableCoords && (
+                          <th
+                            colSpan={3}
+                            className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap bg-slate-50"
+                          >
+                            Average Base readings
+                          </th>
+                        )}
+                        {matrixTargetSets.map((ts) => {
+                          const baseDiffSpan =
+                            3 +
+                            (showLateralMovement ? 1 : 0) +
+                            (showPerpMovement ? 1 : 0);
+                          return (
+                            <Fragment key={`t1-${ts.epoch.id}`}>
+                              {showTableCoords && (
+                                <th
+                                  colSpan={3}
+                                  className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap bg-slate-50"
+                                >
+                                  Target Readings
+                                </th>
+                              )}
+                              <th
+                                colSpan={baseDiffSpan}
+                                className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap bg-slate-50"
+                              >
+                                Diff to base (mm)
+                              </th>
+                              {ts.showPrev && (
+                                <th
+                                  colSpan={3}
+                                  className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap bg-slate-50"
+                                >
+                                  Diff to previous (mm)
+                                </th>
+                              )}
+                            </Fragment>
+                          );
+                        })}
+                        <th
+                          rowSpan={3}
+                          className="border border-slate-700 px-2 py-2 text-center align-middle whitespace-nowrap"
+                        >
+                          Status
+                        </th>
+                        <th
+                          rowSpan={3}
+                          className="border border-slate-700 px-2 py-2 text-center align-middle whitespace-nowrap"
+                        >
+                          Actions
+                        </th>
+                      </tr>
+
+                      {/* Tier 2: Survey Dates */}
+                      <tr className="bg-white text-slate-900 font-bold">
+                        {showTableCoords && (
+                          <th
+                            colSpan={3}
+                            className="border border-slate-700 px-2 py-1 text-center whitespace-nowrap"
+                          >
+                            {computed.baselineSurvey
+                              ? formatDotDate(
+                                  computed.baselineSurvey.timestamp,
+                                  hasDuplicateSurveyDay
+                                )
+                              : 'Base Coords'}
+                          </th>
+                        )}
+                        {matrixTargetSets.map((ts) => {
+                          const baseDiffSpan =
+                            3 +
+                            (showLateralMovement ? 1 : 0) +
+                            (showPerpMovement ? 1 : 0);
+                          const span =
+                            (showTableCoords ? 3 : 0) +
+                            baseDiffSpan +
+                            (ts.showPrev ? 3 : 0);
+                          return (
+                            <th
+                              key={`t2-${ts.epoch.id}`}
+                              colSpan={span}
+                              className="border border-slate-700 px-2 py-1 text-center whitespace-nowrap"
+                            >
+                              {formatDotDate(
+                                ts.epoch.timestamp,
+                                hasDuplicateSurveyDay
+                              )}
+                            </th>
+                          );
+                        })}
+                      </tr>
+
+                      {/* Tier 3: Sub-column Headers */}
+                      <tr className="bg-slate-50 text-slate-900 font-semibold">
+                        {showTableCoords && (
+                          <>
+                            <th className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap">
+                              Easting (m)
+                            </th>
+                            <th className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap">
+                              Northing (m)
+                            </th>
+                            <th className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap">
+                              Level (m)
+                            </th>
+                          </>
+                        )}
+                        {matrixTargetSets.map((ts) => (
+                          <Fragment key={`t3-${ts.epoch.id}`}>
+                            {showTableCoords && (
+                              <>
+                                <th className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap">
+                                  Easting
+                                </th>
+                                <th className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap">
+                                  Northing
+                                </th>
+                                <th className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap">
+                                  Level
+                                </th>
+                              </>
+                            )}
+                            <th className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap">
+                              dE
+                            </th>
+                            <th className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap">
+                              dN
+                            </th>
+                            <th className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap">
+                              dElev
+                            </th>
+                            {showLateralMovement && (
+                              <th className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap">
+                                <span className="inline-flex items-center gap-1">
+                                  <span>Lat</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setFormulaModalTopic('lateral')}
+                                    title="View Lateral movement formula"
+                                    className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-sky-100 text-sky-800 hover:bg-sky-200"
+                                  >
+                                    <Info className="w-2.5 h-2.5" aria-hidden="true" />
+                                  </button>
+                                </span>
+                              </th>
+                            )}
+                            {showPerpMovement && (
+                              <th className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap">
+                                <span className="inline-flex items-center gap-1">
+                                  <span>Perp</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setFormulaModalTopic('perpendicular')}
+                                    title="View Perpendicular movement formula"
+                                    className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-violet-100 text-violet-800 hover:bg-violet-200"
+                                  >
+                                    <Info className="w-2.5 h-2.5" aria-hidden="true" />
+                                  </button>
+                                </span>
+                              </th>
+                            )}
+                            {ts.showPrev && (
+                              <>
+                                <th className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap">
+                                  dE
+                                </th>
+                                <th className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap">
+                                  dN
+                                </th>
+                                <th className="border border-slate-700 px-2 py-1.5 text-center whitespace-nowrap">
+                                  dElev
+                                </th>
+                              </>
+                            )}
+                          </Fragment>
+                        ))}
+                      </tr>
+                    </thead>
+
+                    <tbody>
+                      {computed.rows.map((r) => {
+                        const baseCoord = getPointCoordFromEpoch(
+                          computed.baselineSurvey,
+                          r.point
+                        );
+                        const baseE =
+                          baseCoord?.easting ?? r.point.baseEasting ?? null;
+                        const baseN =
+                          baseCoord?.northing ?? r.point.baseNorthing ?? null;
+                        const baseZ =
+                          baseCoord?.elevation ?? r.point.baseElevation ?? null;
+                        const descText =
+                          (r.point.notes || '').trim() ||
+                          (r.point.setName || '').trim() ||
+                          '—';
+                        const wallLine = resolvePointStructureLine(
+                          r.point,
+                          data.structureLines
+                        );
+                        const baseMissing =
+                          baseE === null || baseN === null || baseZ === null;
+                        const baseMissingNote = baseMissing
+                          ? getPointMissingNoteFromEpoch(
+                              computed.baselineSurvey,
+                              r.point
+                            )
+                          : null;
+
+                        return (
+                          <tr key={r.point.id} className="hover:bg-slate-50">
+                            <td className="border border-slate-300 px-2.5 py-1.5 text-center font-mono font-bold text-slate-900 whitespace-nowrap">
+                              {r.point.pointId}
+                            </td>
+                            <td className="border border-slate-300 px-2.5 py-1.5 text-center text-slate-800 whitespace-nowrap">
+                              {descText}
+                            </td>
+
+                            {showTableCoords &&
+                              (baseMissing && (baseMissingNote || computed.baselineSurvey) ? (
+                                <td
+                                  colSpan={3}
+                                  className={`border border-slate-300 px-2 py-1.5 text-center whitespace-nowrap ${
+                                    baseMissingNote
+                                      ? 'bg-amber-50/90 text-amber-900'
+                                      : 'text-slate-400'
+                                  }`}
+                                >
+                                  {computed.baselineSurvey ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditingMissingNote({
+                                          epochId: computed.baselineSurvey!.id,
+                                          pointId: r.point.pointId,
+                                          pointLabel: r.point.pointId,
+                                          setLabel: `Base (${formatDotDate(
+                                            computed.baselineSurvey!.timestamp,
+                                            hasDuplicateSurveyDay
+                                          )})`,
+                                          note: baseMissingNote || '',
+                                        })
+                                      }
+                                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] ${
+                                        baseMissingNote
+                                          ? 'italic font-medium text-amber-900 hover:bg-amber-100'
+                                          : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
+                                      }`}
+                                      title="Add or edit missing reading note"
+                                    >
+                                      <span>{baseMissingNote || '+ Add note'}</span>
+                                      {baseMissingNote && (
+                                        <Pencil className="w-2.5 h-2.5 opacity-60" aria-hidden="true" />
+                                      )}
+                                    </button>
+                                  ) : (
+                                    '—'
+                                  )}
+                                </td>
+                              ) : (
+                                <>
+                                  <td className="border border-slate-300 px-2 py-1.5 text-center font-mono text-slate-900 whitespace-nowrap">
+                                    {baseE !== null ? baseE.toFixed(3) : '—'}
+                                  </td>
+                                  <td className="border border-slate-300 px-2 py-1.5 text-center font-mono text-slate-900 whitespace-nowrap">
+                                    {baseN !== null ? baseN.toFixed(3) : '—'}
+                                  </td>
+                                  <td className="border border-slate-300 px-2 py-1.5 text-center font-mono text-slate-900 whitespace-nowrap">
+                                    {baseZ !== null ? baseZ.toFixed(3) : '—'}
+                                  </td>
+                                </>
+                              ))}
+
+                            {matrixTargetSets.map((ts) => {
+                              const cur = getPointCoordFromEpoch(ts.epoch, r.point);
+                              const curE = cur?.easting ?? null;
+                              const curN = cur?.northing ?? null;
+                              const curZ = cur?.elevation ?? null;
+                              const isMissing =
+                                curE === null || curN === null || curZ === null;
+                              const curMissingNote = isMissing
+                                ? getPointMissingNoteFromEpoch(ts.epoch, r.point)
+                                : null;
+                              const baseDiffSpan =
+                                3 +
+                                (showLateralMovement ? 1 : 0) +
+                                (showPerpMovement ? 1 : 0);
+
+                              const dEB =
+                                curE !== null && baseE !== null
+                                  ? roundPrecision((curE - baseE) * 1000, 1)
+                                  : null;
+                              const dNB =
+                                curN !== null && baseN !== null
+                                  ? roundPrecision((curN - baseN) * 1000, 1)
+                                  : null;
+                              const dZB =
+                                curZ !== null && baseZ !== null
+                                  ? roundPrecision((curZ - baseZ) * 1000, 1)
+                                  : null;
+
+                              const latB = showLateralMovement
+                                ? computeLateralMovementMm(dEB, dNB).lateralMm
+                                : null;
+                              const perpB =
+                                showPerpMovement && wallLine
+                                  ? computePointPerpendicularMm(dEB, dNB, wallLine).perpMm
+                                  : null;
+
+                              let dEP: number | null = null;
+                              let dNP: number | null = null;
+                              let dZP: number | null = null;
+                              if (ts.showPrev && ts.prevEpoch) {
+                                const prevC = getPointCoordFromEpoch(
+                                  ts.prevEpoch,
+                                  r.point
+                                );
+                                const pE =
+                                  prevC?.easting ?? r.point.baseEasting ?? null;
+                                const pN =
+                                  prevC?.northing ?? r.point.baseNorthing ?? null;
+                                const pZ =
+                                  prevC?.elevation ?? r.point.baseElevation ?? null;
+                                if (curE !== null && pE !== null) {
+                                  dEP = roundPrecision((curE - pE) * 1000, 1);
+                                }
+                                if (curN !== null && pN !== null) {
+                                  dNP = roundPrecision((curN - pN) * 1000, 1);
+                                }
+                                if (curZ !== null && pZ !== null) {
+                                  dZP = roundPrecision((curZ - pZ) * 1000, 1);
+                                }
+                              }
+
+                              const openTargetNoteEditor = () =>
+                                setEditingMissingNote({
+                                  epochId: ts.epoch.id,
+                                  pointId: r.point.pointId,
+                                  pointLabel: r.point.pointId,
+                                  setLabel: formatDotDate(
+                                    ts.epoch.timestamp,
+                                    hasDuplicateSurveyDay
+                                  ),
+                                  note: curMissingNote || '',
+                                });
+
+                              return (
+                                <Fragment key={`c-${r.point.id}-${ts.epoch.id}`}>
+                                  {showTableCoords &&
+                                    (isMissing ? (
+                                      <td
+                                        colSpan={3}
+                                        className={`border border-slate-300 px-2 py-1.5 text-center whitespace-nowrap ${
+                                          curMissingNote
+                                            ? 'bg-amber-50/90 text-amber-900'
+                                            : 'text-slate-400'
+                                        }`}
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={openTargetNoteEditor}
+                                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] ${
+                                            curMissingNote
+                                              ? 'italic font-medium text-amber-900 hover:bg-amber-100'
+                                              : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
+                                          }`}
+                                          title="Add or edit missing reading note"
+                                        >
+                                          <span>{curMissingNote || '+ Add note'}</span>
+                                          {curMissingNote && (
+                                            <Pencil className="w-2.5 h-2.5 opacity-60" aria-hidden="true" />
+                                          )}
+                                        </button>
+                                      </td>
+                                    ) : (
+                                      <>
+                                        <td className="border border-slate-300 px-2 py-1.5 text-center font-mono text-slate-900 whitespace-nowrap">
+                                          {curE !== null ? curE.toFixed(3) : '—'}
+                                        </td>
+                                        <td className="border border-slate-300 px-2 py-1.5 text-center font-mono text-slate-900 whitespace-nowrap">
+                                          {curN !== null ? curN.toFixed(3) : '—'}
+                                        </td>
+                                        <td className="border border-slate-300 px-2 py-1.5 text-center font-mono text-slate-900 whitespace-nowrap">
+                                          {curZ !== null ? curZ.toFixed(3) : '—'}
+                                        </td>
+                                      </>
+                                    ))}
+                                  {!showTableCoords && isMissing ? (
+                                    <td
+                                      colSpan={baseDiffSpan}
+                                      className={`border border-slate-300 px-2 py-1.5 text-center whitespace-nowrap ${
+                                        curMissingNote
+                                          ? 'bg-amber-50/90 text-amber-900'
+                                          : 'text-slate-400'
+                                      }`}
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={openTargetNoteEditor}
+                                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] ${
+                                          curMissingNote
+                                            ? 'italic font-medium text-amber-900 hover:bg-amber-100'
+                                            : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
+                                        }`}
+                                        title="Add or edit missing reading note"
+                                      >
+                                        <span>{curMissingNote || '+ Add note'}</span>
+                                        {curMissingNote && (
+                                          <Pencil className="w-2.5 h-2.5 opacity-60" aria-hidden="true" />
+                                        )}
+                                      </button>
+                                    </td>
+                                  ) : (
+                                    <>
+                                      <td className="border border-slate-300 px-2 py-1.5 text-center font-mono text-slate-900 whitespace-nowrap">
+                                        {fmtMatrixDiffMm(dEB)}
+                                      </td>
+                                      <td className="border border-slate-300 px-2 py-1.5 text-center font-mono text-slate-900 whitespace-nowrap">
+                                        {fmtMatrixDiffMm(dNB)}
+                                      </td>
+                                      <td className="border border-slate-300 px-2 py-1.5 text-center font-mono text-slate-900 whitespace-nowrap">
+                                        {fmtMatrixDiffMm(dZB)}
+                                      </td>
+                                      {showLateralMovement && (
+                                        <td className="border border-slate-300 px-2 py-1.5 text-center font-mono text-sky-900 whitespace-nowrap">
+                                          {latB !== null ? latB.toFixed(1) : '—'}
+                                        </td>
+                                      )}
+                                      {showPerpMovement && (
+                                        <td className="border border-slate-300 px-2 py-1.5 text-center font-mono text-violet-950 whitespace-nowrap">
+                                          {perpB !== null ? fmtMm(perpB) : '—'}
+                                        </td>
+                                      )}
+                                    </>
+                                  )}
+                                  {ts.showPrev && (
+                                    <>
+                                      <td className="border border-slate-300 px-2 py-1.5 text-center font-mono text-slate-900 whitespace-nowrap">
+                                        {fmtMatrixDiffMm(dEP)}
+                                      </td>
+                                      <td className="border border-slate-300 px-2 py-1.5 text-center font-mono text-slate-900 whitespace-nowrap">
+                                        {fmtMatrixDiffMm(dNP)}
+                                      </td>
+                                      <td className="border border-slate-300 px-2 py-1.5 text-center font-mono text-slate-900 whitespace-nowrap">
+                                        {fmtMatrixDiffMm(dZP)}
+                                      </td>
+                                    </>
+                                  )}
+                                </Fragment>
+                              );
+                            })}
+
+                            <td className="border border-slate-300 px-2 py-1.5 text-center whitespace-nowrap">
+                              <span
+                                className="inline-block rounded px-1.5 py-0.5 text-[10px] font-bold text-white"
+                                style={{ backgroundColor: r.triggerHex }}
+                              >
+                                {r.triggerLabel}
+                              </span>
+                            </td>
+                            <td className="border border-slate-300 px-2 py-1.5 text-center whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openAddPointForm(r.point)}
+                                  className="min-h-[26px] min-w-[26px] inline-flex items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:text-slate-900"
+                                >
+                                  <Pencil className="w-3 h-3" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    updateData((prev) => ({
+                                      ...prev,
+                                      points: prev.points.filter(
+                                        (p) => p.id !== r.point.id
+                                      ),
+                                    }));
+                                    onNotify(`Removed prism ${r.point.pointId}`);
+                                  }}
+                                  className="min-h-[26px] min-w-[26px] inline-flex items-center justify-center rounded border border-rose-200 bg-white text-rose-600 hover:bg-rose-50"
+                                >
+                                  <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
           </div>
@@ -1905,6 +2611,482 @@ export function Survey3dView({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Missing Reading Reason Modal */}
+      {editingMissingNote && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveMissingNoteForEpochPoint(
+                editingMissingNote.epochId,
+                editingMissingNote.pointId,
+                editingMissingNote.note
+              );
+              setEditingMissingNote(null);
+            }}
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  No-Reading Reason — {editingMissingNote.pointLabel}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Survey set: <span className="font-semibold">{editingMissingNote.setLabel}</span>. Displayed instead of coordinates in the table, Excel &amp; PDF.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingMissingNote(null)}
+                className="rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 hover:bg-slate-100"
+              >
+                Close
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Reason / Note
+              </label>
+              <input
+                type="text"
+                autoFocus
+                value={editingMissingNote.note}
+                onChange={(e) =>
+                  setEditingMissingNote((prev) =>
+                    prev ? { ...prev, note: e.target.value } : prev
+                  )
+                }
+                placeholder="e.g. Prism obstructed"
+                className="w-full min-h-[40px] rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-amber-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {MISSING_READING_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() =>
+                    setEditingMissingNote((prev) =>
+                      prev ? { ...prev, note: preset } : prev
+                    )
+                  }
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    editingMissingNote.note === preset
+                      ? 'border-amber-400 bg-amber-100 text-amber-950'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              {editingMissingNote.note ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    saveMissingNoteForEpochPoint(
+                      editingMissingNote.epochId,
+                      editingMissingNote.pointId,
+                      ''
+                    );
+                    setEditingMissingNote(null);
+                  }}
+                  className="min-h-[38px] rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                >
+                  Remove Note
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingMissingNote(null)}
+                  className="min-h-[38px] rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[38px] rounded-xl bg-amber-600 px-4 text-xs font-semibold text-white hover:bg-amber-700"
+                >
+                  Save Note
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* PDF Report Section Chooser Modal */}
+      {pdfOptionsModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Customize 3D Surveys PDF Report
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Choose which sections, tables, and graphs to include in the exported PDF.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPdfOptionsModalOpen(false)}
+                className="rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 hover:bg-slate-100"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-700 uppercase tracking-wide text-[11px]">
+                  Report Sections
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const hasWalls = (data.structureLines ?? []).length > 0;
+                    setPdfSections({
+                      includeMetadataSummary: true,
+                      includeMapSnapshot: true,
+                      includeGraphs: true,
+                      graphAxes: [
+                        'easting',
+                        'northing',
+                        'elevation',
+                        'lateral',
+                        ...(hasWalls ? (['perpendicular'] as const) : []),
+                      ],
+                      includeDisplacementsSummary: true,
+                      includeFormulasReference: true,
+                      includePositionMonitoringTable: true,
+                      includePositionTableCoords: showTableCoords,
+                      includePositionTableLateral: showLateralMovement,
+                      includePositionTablePerp: showPerpMovement,
+                      includeChronologicalHistory: true,
+                    });
+                  }}
+                  className="text-xs font-semibold text-sky-700 hover:underline"
+                >
+                  Select All
+                </button>
+              </div>
+
+              <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(pdfSections.includeMetadataSummary)}
+                  onChange={(e) =>
+                    setPdfSections((p) => ({
+                      ...p,
+                      includeMetadataSummary: e.target.checked,
+                    }))
+                  }
+                  className="mt-0.5 rounded border-slate-300"
+                />
+                <div>
+                  <div className="font-semibold text-slate-900">
+                    Survey Summary &amp; Setup Metadata
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Active survey date, base date, included sets, visible prism count &amp; station names
+                  </div>
+                </div>
+              </label>
+
+              <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(pdfSections.includeMapSnapshot)}
+                  onChange={(e) =>
+                    setPdfSections((p) => ({
+                      ...p,
+                      includeMapSnapshot: e.target.checked,
+                    }))
+                  }
+                  className="mt-0.5 rounded border-slate-300"
+                />
+                <div>
+                  <div className="font-semibold text-slate-900">
+                    Prism Network &amp; Setups Map / Sketch
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Site coordinates plan, setups, sight lines, wall lines &amp; sketch background
+                  </div>
+                </div>
+              </label>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(pdfSections.includeGraphs)}
+                    onChange={(e) =>
+                      setPdfSections((p) => ({
+                        ...p,
+                        includeGraphs: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 rounded border-slate-300"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-900">
+                      Displacement Graphs
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      High-DPI time-series charts (grouped by structure if enabled in Graphs tab)
+                    </div>
+                  </div>
+                </label>
+                {pdfSections.includeGraphs && (
+                  <div className="pl-6 flex flex-wrap gap-2">
+                    {(
+                      [
+                        { id: 'easting', label: 'Easting' },
+                        { id: 'northing', label: 'Northing' },
+                        { id: 'elevation', label: 'Elevation' },
+                        { id: 'lateral', label: 'Lateral' },
+                        { id: 'perpendicular', label: 'Perpendicular' },
+                      ] as Array<{ id: Survey3dGraphAxis; label: string }>
+                    ).map((ax) => {
+                      const noWalls =
+                        ax.id === 'perpendicular' &&
+                        (data.structureLines ?? []).length === 0;
+                      const activeAxes = pdfSections.graphAxes ?? [];
+                      const checked = !noWalls && activeAxes.includes(ax.id);
+                      return (
+                        <label
+                          key={ax.id}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium ${
+                            noWalls
+                              ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                              : checked
+                              ? 'border-sky-300 bg-sky-50 text-sky-900 cursor-pointer'
+                              : 'border-slate-200 bg-white text-slate-700 cursor-pointer'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={noWalls}
+                            checked={checked}
+                            onChange={(e) => {
+                              setPdfSections((p) => {
+                                const cur = new Set<Survey3dGraphAxis>(
+                                  p.graphAxes ?? []
+                                );
+                                if (e.target.checked) cur.add(ax.id);
+                                else cur.delete(ax.id);
+                                return { ...p, graphAxes: Array.from(cur) };
+                              });
+                            }}
+                            className="rounded border-slate-300"
+                          />
+                          <span>{ax.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(pdfSections.includeDisplacementsSummary)}
+                  onChange={(e) =>
+                    setPdfSections((p) => ({
+                      ...p,
+                      includeDisplacementsSummary: e.target.checked,
+                    }))
+                  }
+                  className="mt-0.5 rounded border-slate-300"
+                />
+                <div>
+                  <div className="font-semibold text-slate-900">
+                    3D Prism Displacements Summary Table
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Compact point-by-point ΔE, ΔN, ΔElev, Lateral, Perp, 3D vector &amp; trigger status
+                  </div>
+                </div>
+              </label>
+
+              <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(pdfSections.includeFormulasReference)}
+                  onChange={(e) =>
+                    setPdfSections((p) => ({
+                      ...p,
+                      includeFormulasReference: e.target.checked,
+                    }))
+                  }
+                  className="mt-0.5 rounded border-slate-300"
+                />
+                <div>
+                  <div className="font-semibold text-slate-900">
+                    Lateral &amp; Perpendicular Formula Reference
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Verification equations, wall normal vectors (nE, nN) &amp; + / − sign conventions
+                  </div>
+                </div>
+              </label>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(pdfSections.includePositionMonitoringTable)}
+                    onChange={(e) =>
+                      setPdfSections((p) => ({
+                        ...p,
+                        includePositionMonitoringTable: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 rounded border-slate-300"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-900">
+                      3D Position Monitoring Matrix (Base + Last 3 Sets, Landscape)
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Multi-tier spreadsheet matrix with missing-reading notes &amp; trigger status
+                    </div>
+                  </div>
+                </label>
+                {pdfSections.includePositionMonitoringTable && (
+                  <div className="pl-6 flex flex-wrap gap-2">
+                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(pdfSections.includePositionTableCoords)}
+                        onChange={(e) =>
+                          setPdfSections((p) => ({
+                            ...p,
+                            includePositionTableCoords: e.target.checked,
+                          }))
+                        }
+                        className="rounded border-slate-300"
+                      />
+                      <span>Include Coordinates</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(pdfSections.includePositionTableLateral)}
+                        onChange={(e) =>
+                          setPdfSections((p) => ({
+                            ...p,
+                            includePositionTableLateral: e.target.checked,
+                          }))
+                        }
+                        className="rounded border-slate-300"
+                      />
+                      <span>Include Lateral (Lat)</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(pdfSections.includePositionTablePerp)}
+                        onChange={(e) =>
+                          setPdfSections((p) => ({
+                            ...p,
+                            includePositionTablePerp: e.target.checked,
+                          }))
+                        }
+                        className="rounded border-slate-300"
+                      />
+                      <span>Include Perpendicular (Perp)</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(pdfSections.includeChronologicalHistory)}
+                  onChange={(e) =>
+                    setPdfSections((p) => ({
+                      ...p,
+                      includeChronologicalHistory: e.target.checked,
+                    }))
+                  }
+                  className="mt-0.5 rounded border-slate-300"
+                />
+                <div>
+                  <div className="font-semibold text-slate-900">
+                    Chronological Survey Dates History Matrices (E, N, Elev)
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    All visible survey epochs sorted chronologically vs Base (mm)
+                  </div>
+                </div>
+              </label>
+            </div>
+
+            {(() => {
+              const anySelected = Boolean(
+                pdfSections.includeMetadataSummary ||
+                  pdfSections.includeMapSnapshot ||
+                  (pdfSections.includeGraphs &&
+                    (pdfSections.graphAxes?.length ?? 0) > 0) ||
+                  pdfSections.includeDisplacementsSummary ||
+                  pdfSections.includeFormulasReference ||
+                  pdfSections.includePositionMonitoringTable ||
+                  pdfSections.includeChronologicalHistory
+              );
+              return (
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setPdfOptionsModalOpen(false)}
+                    className="min-h-[38px] rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!anySelected || pdfExporting}
+                    onClick={handleConfirmPdfExport}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-xs font-semibold text-white hover:bg-sky-700 disabled:bg-slate-300"
+                  >
+                    <FileDown className="w-4 h-4" aria-hidden="true" />
+                    <span>{pdfExporting ? 'Generating PDF…' : 'Export PDF Report'}</span>
+                  </button>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* Formula Info Modal */}
+      {formulaModalTopic && (
+        <Survey3dFormulaModal
+          topic={formulaModalTopic}
+          structureLines={data.structureLines ?? []}
+          onClose={() => setFormulaModalTopic(null)}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

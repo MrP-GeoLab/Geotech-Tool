@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import {
   Borehole,
   DeltaUnit,
@@ -18,8 +19,13 @@ import {
   getPointLevelFromSurvey,
 } from './levellingUtils';
 import {
+  computeLateralMovementMm,
+  computePointPerpendicularMm,
+  computeStructureLineVectors,
   computeSurvey3dDisplacements,
   getPointCoordFromEpoch,
+  getPointMissingNoteFromEpoch,
+  resolvePointStructureLine,
 } from './survey3dUtils';
 import {
   computeGroutSummary,
@@ -2073,13 +2079,595 @@ export async function downloadSurvey3dEpochsTemplateExcel(
   );
 }
 
+async function loadCompanyLogoForExcel(): Promise<{
+  base64: string;
+  width: number;
+  height: number;
+} | null> {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return null;
+  try {
+    const resp = await fetch('/assets/aistudio/image_59022db4.png');
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read logo'));
+      reader.readAsDataURL(blob);
+    });
+    if (!dataUrl) return null;
+    const dims = await new Promise<{ width: number; height: number }>((resolve) => {
+      if (typeof Image === 'undefined') {
+        resolve({ width: 320, height: 100 });
+        return;
+      }
+      const img = new Image();
+      img.onload = () =>
+        resolve({
+          width: img.naturalWidth || 320,
+          height: img.naturalHeight || 100,
+        });
+      img.onerror = () => resolve({ width: 320, height: 100 });
+      img.src = dataUrl;
+    });
+    return { base64: dataUrl, ...dims };
+  } catch {
+    return null;
+  }
+}
+
+function appendAoaToExcelJsSheet(
+  wb: ExcelJS.Workbook,
+  sheetName: string,
+  rows: ExcelCell[][],
+  colWidths?: number[]
+) {
+  const ws = wb.addWorksheet(sanitizeSheetName(sheetName));
+  for (const row of rows) {
+    ws.addRow(row.map((cell) => (cell === null || cell === undefined ? '' : cell)));
+  }
+  if (colWidths && colWidths.length > 0) {
+    ws.columns = colWidths.map((w) => ({ width: w }));
+  }
+  const headerRow = ws.getRow(1);
+  if (headerRow) {
+    headerRow.font = { bold: true };
+  }
+  return ws;
+}
+
+async function addPositionMonitoringExcelJsSheet(
+  wb: ExcelJS.Workbook,
+  project: Project,
+  survey3d: ProjectSurvey3dData,
+  selectedSurveyId?: string,
+  tableOptions?: {
+    includeTableCoords?: boolean;
+    includeTableLateral?: boolean;
+    includeTablePerp?: boolean;
+  }
+) {
+  const includeTableCoords = tableOptions?.includeTableCoords ?? true;
+  const includeTableLateral = tableOptions?.includeTableLateral ?? false;
+  const includeTablePerp = tableOptions?.includeTablePerp ?? false;
+
+  const computed = computeSurvey3dDisplacements(survey3d, selectedSurveyId);
+  const { sortedSurveys, targetSurvey, baselineSurvey, rows } = computed;
+  const structureLines = survey3d.structureLines ?? [];
+
+  const timelineSurveys = (() => {
+    if (!targetSurvey) return sortedSurveys;
+    const idx = sortedSurveys.findIndex((s) => s.id === targetSurvey.id);
+    return idx >= 0 ? sortedSurveys.slice(0, idx + 1) : sortedSurveys;
+  })();
+
+  const hasDupDay = (() => {
+    const seen = new Set<string>();
+    for (const s of sortedSurveys) {
+      const d = new Date(s.timestamp);
+      if (Number.isNaN(d.getTime())) continue;
+      const k = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+      if (seen.has(k)) return true;
+      seen.add(k);
+    }
+    return false;
+  })();
+
+  const fmtDotDateExcel = (ts: string | undefined): string => {
+    if (!ts) return 'Base Coords';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return ts;
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy = d.getFullYear();
+    if (!hasDupDay) return `${dd}.${mm}.${yyyy}`;
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${dd}.${mm}.${yyyy} ${hh}:${min}`;
+  };
+
+  const recent3 = timelineSurveys
+    .filter((s) => s.id !== baselineSurvey?.id)
+    .slice(-3)
+    .map((ep) => {
+      const idx = timelineSurveys.findIndex((s) => s.id === ep.id);
+      const prevEpoch =
+        idx > 0
+          ? timelineSurveys[idx - 1]
+          : baselineSurvey && baselineSurvey.id !== ep.id
+          ? baselineSurvey
+          : null;
+      const showPrev = Boolean(prevEpoch && prevEpoch.id !== baselineSurvey?.id);
+      return { epoch: ep, prevEpoch, showPrev };
+    });
+
+  const ws = wb.addWorksheet('3D Position Monitoring', {
+    views: [{ showGridLines: true }],
+    pageSetup: {
+      orientation: 'landscape',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0,
+      paperSize: 9, // A4
+    },
+  });
+
+  // Top banner (Rows 1–2): Title + Project subtitle on left, Company Logo on top-right
+  ws.getRow(1).height = 24;
+  ws.getRow(2).height = 20;
+  ws.getCell(1, 1).value = '3D Position Monitoring';
+  ws.getCell(1, 1).font = {
+    name: 'Calibri',
+    size: 15,
+    bold: true,
+    color: { argb: 'FF0F172A' },
+  };
+  ws.getCell(1, 1).alignment = { horizontal: 'left', vertical: 'middle' };
+
+  ws.getCell(2, 1).value = project.client
+    ? `${project.name} (${project.client})`
+    : project.name;
+  ws.getCell(2, 1).font = {
+    name: 'Calibri',
+    size: 10,
+    italic: true,
+    color: { argb: 'FF475569' },
+  };
+  ws.getCell(2, 1).alignment = { horizontal: 'left', vertical: 'middle' };
+
+  const baseDiffColsCount =
+    3 + (includeTableLateral ? 1 : 0) + (includeTablePerp ? 1 : 0);
+
+  // Build 3-tier headers starting on Row 3 (1-based ExcelJS row indices)
+  const R_T1 = 3;
+  const R_T2 = 4;
+  const R_T3 = 5;
+
+  ws.getRow(R_T1).height = 19;
+  ws.getRow(R_T2).height = 18;
+  ws.getRow(R_T3).height = 24;
+
+  const colKinds: Array<'id' | 'desc' | 'coord' | 'diff' | 'latperp'> = [
+    'id',
+    'desc',
+  ];
+
+  // Fixed left two columns merged vertically R3:R5
+  ws.getCell(R_T1, 1).value = 'Monitoring Point ID';
+  ws.getCell(R_T1, 2).value = 'Description';
+  ws.mergeCells(R_T1, 1, R_T3, 1);
+  ws.mergeCells(R_T1, 2, R_T3, 2);
+
+  let colCursor = 3; // 1-based
+
+  if (includeTableCoords) {
+    ws.getCell(R_T1, colCursor).value = 'Average Base readings';
+    ws.mergeCells(R_T1, colCursor, R_T1, colCursor + 2);
+
+    ws.getCell(R_T2, colCursor).value = fmtDotDateExcel(baselineSurvey?.timestamp);
+    ws.mergeCells(R_T2, colCursor, R_T2, colCursor + 2);
+
+    ws.getCell(R_T3, colCursor).value = 'Easting (m)';
+    ws.getCell(R_T3, colCursor + 1).value = 'Northing (m)';
+    ws.getCell(R_T3, colCursor + 2).value = 'Level (m)';
+    colKinds.push('coord', 'coord', 'coord');
+    colCursor += 3;
+  }
+
+  for (const ts of recent3) {
+    const startCol = colCursor;
+    const coordCnt = includeTableCoords ? 3 : 0;
+    const prevCnt = ts.showPrev ? 3 : 0;
+    const span = coordCnt + baseDiffColsCount + prevCnt;
+
+    if (includeTableCoords) {
+      ws.getCell(R_T1, colCursor).value = 'Target Readings';
+      ws.mergeCells(R_T1, colCursor, R_T1, colCursor + 2);
+      ws.getCell(R_T3, colCursor).value = 'Easting';
+      ws.getCell(R_T3, colCursor + 1).value = 'Northing';
+      ws.getCell(R_T3, colCursor + 2).value = 'Level';
+      colKinds.push('coord', 'coord', 'coord');
+    }
+
+    const diffBaseStart = colCursor + coordCnt;
+    ws.getCell(R_T1, diffBaseStart).value = 'Diff to base (mm)';
+    ws.mergeCells(
+      R_T1,
+      diffBaseStart,
+      R_T1,
+      diffBaseStart + baseDiffColsCount - 1
+    );
+    ws.getCell(R_T3, diffBaseStart).value = 'dE';
+    ws.getCell(R_T3, diffBaseStart + 1).value = 'dN';
+    ws.getCell(R_T3, diffBaseStart + 2).value = 'dElev';
+    colKinds.push('diff', 'diff', 'diff');
+    let subOffset = 3;
+    if (includeTableLateral) {
+      ws.getCell(R_T3, diffBaseStart + subOffset).value = 'Lat';
+      colKinds.push('latperp');
+      subOffset += 1;
+    }
+    if (includeTablePerp) {
+      ws.getCell(R_T3, diffBaseStart + subOffset).value = 'Perp';
+      colKinds.push('latperp');
+    }
+
+    if (ts.showPrev) {
+      const prevStart = diffBaseStart + baseDiffColsCount;
+      ws.getCell(R_T1, prevStart).value = 'Diff to previous (mm)';
+      ws.mergeCells(R_T1, prevStart, R_T1, prevStart + 2);
+      ws.getCell(R_T3, prevStart).value = 'dE';
+      ws.getCell(R_T3, prevStart + 1).value = 'dN';
+      ws.getCell(R_T3, prevStart + 2).value = 'dElev';
+      colKinds.push('diff', 'diff', 'diff');
+    }
+
+    ws.getCell(R_T2, startCol).value = fmtDotDateExcel(ts.epoch.timestamp);
+    ws.mergeCells(R_T2, startCol, R_T2, startCol + span - 1);
+    colCursor += span;
+  }
+
+  const totalCols = Math.max(2, colCursor - 1);
+
+  // Merge Title cells on Rows 1–2 cleanly without covering the right logo area
+  const titleEndCol = Math.max(2, Math.min(totalCols - 2, 5));
+  if (titleEndCol > 1) {
+    ws.mergeCells(1, 1, 1, titleEndCol);
+    ws.mergeCells(2, 1, 2, titleEndCol);
+  }
+
+  // Embed company logo in top-right corner matching reports
+  const logo = await loadCompanyLogoForExcel();
+  if (logo) {
+    const imgId = wb.addImage({
+      base64: logo.base64,
+      extension: 'png',
+    });
+    const targetH = 44;
+    const targetW = Math.max(
+      90,
+      Math.round((logo.width / Math.max(1, logo.height)) * targetH)
+    );
+    // Anchor on the rightmost ~2.4 columns (0-based ExcelJS col anchor)
+    const anchorCol = Math.max(2, totalCols - 2.35);
+    ws.addImage(imgId, {
+      tl: { col: anchorCol, row: 0.08 },
+      ext: { width: targetW, height: targetH },
+    });
+  }
+
+  // Style header cells (Rows 3–5)
+  const thinDark: Partial<ExcelJS.Border> = {
+    style: 'thin',
+    color: { argb: 'FF1E293B' },
+  };
+  const mediumDark: Partial<ExcelJS.Border> = {
+    style: 'medium',
+    color: { argb: 'FF0F172A' },
+  };
+
+  for (let r = R_T1; r <= R_T3; r++) {
+    for (let c = 1; c <= totalCols; c++) {
+      const cell = ws.getCell(r, c);
+      cell.font = {
+        name: 'Calibri',
+        size: r === R_T3 ? 9.5 : 10,
+        bold: true,
+        color: { argb: 'FF0F172A' },
+      };
+      cell.alignment = {
+        horizontal: 'center',
+        vertical: 'middle',
+        wrapText: true,
+      };
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: r === R_T2 ? 'FFFFFFFF' : 'FFF8FAFC' },
+      };
+      cell.border = {
+        top: r === R_T1 ? mediumDark : thinDark,
+        bottom: r === R_T3 ? mediumDark : thinDark,
+        left: c === 1 ? mediumDark : thinDark,
+        right: c === totalCols ? mediumDark : thinDark,
+      };
+    }
+  }
+
+  // Data rows starting on Row 6
+  const fmtDiffNumFmt = (v: number | null): string => {
+    if (v === null || !Number.isFinite(v)) return '0';
+    return Math.abs(v - Math.round(v)) < 0.05 ? '0' : '0.0';
+  };
+
+  let curRowIdx = 6;
+  for (const r of rows) {
+    const excelRow = ws.getRow(curRowIdx);
+    excelRow.height = 18;
+
+    const baseCoord = getPointCoordFromEpoch(baselineSurvey, r.point);
+    const baseE = baseCoord?.easting ?? r.point.baseEasting ?? null;
+    const baseN = baseCoord?.northing ?? r.point.baseNorthing ?? null;
+    const baseZ = baseCoord?.elevation ?? r.point.baseElevation ?? null;
+    const baseMissingNote =
+      baseE === null || baseN === null || baseZ === null
+        ? getPointMissingNoteFromEpoch(baselineSurvey, r.point)
+        : null;
+    const desc = (r.point.notes || '').trim() || (r.point.setName || '').trim() || '';
+    const wallLine = resolvePointStructureLine(r.point, structureLines);
+
+    ws.getCell(curRowIdx, 1).value = r.point.pointId;
+    ws.getCell(curRowIdx, 2).value = desc;
+
+    let cCursor = 3;
+    const noteCellRanges: Array<{ startCol: number; endCol: number }> = [];
+
+    if (includeTableCoords) {
+      if (baseMissingNote && (baseE === null || baseN === null || baseZ === null)) {
+        ws.getCell(curRowIdx, cCursor).value = baseMissingNote;
+        ws.mergeCells(curRowIdx, cCursor, curRowIdx, cCursor + 2);
+        noteCellRanges.push({ startCol: cCursor, endCol: cCursor + 2 });
+      } else {
+        if (baseE !== null) {
+          const c = ws.getCell(curRowIdx, cCursor);
+          c.value = roundPrecision(baseE, 3);
+          c.numFmt = '0.000';
+        } else {
+          ws.getCell(curRowIdx, cCursor).value = '-';
+        }
+        if (baseN !== null) {
+          const c = ws.getCell(curRowIdx, cCursor + 1);
+          c.value = roundPrecision(baseN, 3);
+          c.numFmt = '0.000';
+        } else {
+          ws.getCell(curRowIdx, cCursor + 1).value = '-';
+        }
+        if (baseZ !== null) {
+          const c = ws.getCell(curRowIdx, cCursor + 2);
+          c.value = roundPrecision(baseZ, 3);
+          c.numFmt = '0.000';
+        } else {
+          ws.getCell(curRowIdx, cCursor + 2).value = '-';
+        }
+      }
+      cCursor += 3;
+    }
+
+    for (const ts of recent3) {
+      const cur = getPointCoordFromEpoch(ts.epoch, r.point);
+      const curE = cur?.easting ?? null;
+      const curN = cur?.northing ?? null;
+      const curZ = cur?.elevation ?? null;
+      const curMissing =
+        curE === null || curN === null || curZ === null
+          ? getPointMissingNoteFromEpoch(ts.epoch, r.point)
+          : null;
+
+      const dEB =
+        curE !== null && baseE !== null ? roundPrecision((curE - baseE) * 1000, 1) : null;
+      const dNB =
+        curN !== null && baseN !== null ? roundPrecision((curN - baseN) * 1000, 1) : null;
+      const dZB =
+        curZ !== null && baseZ !== null ? roundPrecision((curZ - baseZ) * 1000, 1) : null;
+
+      if (includeTableCoords) {
+        if (curMissing && (curE === null || curN === null || curZ === null)) {
+          ws.getCell(curRowIdx, cCursor).value = curMissing;
+          ws.mergeCells(curRowIdx, cCursor, curRowIdx, cCursor + 2);
+          noteCellRanges.push({ startCol: cCursor, endCol: cCursor + 2 });
+        } else {
+          if (curE !== null) {
+            const c = ws.getCell(curRowIdx, cCursor);
+            c.value = roundPrecision(curE, 3);
+            c.numFmt = '0.000';
+          } else {
+            ws.getCell(curRowIdx, cCursor).value = '-';
+          }
+          if (curN !== null) {
+            const c = ws.getCell(curRowIdx, cCursor + 1);
+            c.value = roundPrecision(curN, 3);
+            c.numFmt = '0.000';
+          } else {
+            ws.getCell(curRowIdx, cCursor + 1).value = '-';
+          }
+          if (curZ !== null) {
+            const c = ws.getCell(curRowIdx, cCursor + 2);
+            c.value = roundPrecision(curZ, 3);
+            c.numFmt = '0.000';
+          } else {
+            ws.getCell(curRowIdx, cCursor + 2).value = '-';
+          }
+        }
+        cCursor += 3;
+      }
+
+      if (!includeTableCoords && curMissing && (curE === null || curN === null || curZ === null)) {
+        ws.getCell(curRowIdx, cCursor).value = curMissing;
+        ws.mergeCells(curRowIdx, cCursor, curRowIdx, cCursor + baseDiffColsCount - 1);
+        noteCellRanges.push({
+          startCol: cCursor,
+          endCol: cCursor + baseDiffColsCount - 1,
+        });
+        cCursor += baseDiffColsCount;
+      } else {
+        for (const dv of [dEB, dNB, dZB]) {
+          const cell = ws.getCell(curRowIdx, cCursor);
+          if (dv !== null) {
+            cell.value = dv;
+            cell.numFmt = fmtDiffNumFmt(dv);
+          } else {
+            cell.value = '-';
+          }
+          cCursor += 1;
+        }
+        if (includeTableLateral) {
+          const lat = computeLateralMovementMm(dEB, dNB).lateralMm;
+          const cell = ws.getCell(curRowIdx, cCursor);
+          if (lat !== null) {
+            cell.value = roundPrecision(lat, 1);
+            cell.numFmt = '0.0';
+          } else {
+            cell.value = '-';
+          }
+          cCursor += 1;
+        }
+        if (includeTablePerp) {
+          const perp = wallLine
+            ? computePointPerpendicularMm(dEB, dNB, wallLine).perpMm
+            : null;
+          const cell = ws.getCell(curRowIdx, cCursor);
+          if (perp !== null) {
+            const rPerp = roundPrecision(perp, 1);
+            cell.value = rPerp;
+            cell.numFmt = fmtDiffNumFmt(rPerp);
+          } else {
+            cell.value = '-';
+          }
+          cCursor += 1;
+        }
+      }
+
+      if (ts.showPrev && ts.prevEpoch) {
+        const prevC = getPointCoordFromEpoch(ts.prevEpoch, r.point);
+        const pE = prevC?.easting ?? r.point.baseEasting ?? null;
+        const pN = prevC?.northing ?? r.point.baseNorthing ?? null;
+        const pZ = prevC?.elevation ?? r.point.baseElevation ?? null;
+        const dEP =
+          curE !== null && pE !== null ? roundPrecision((curE - pE) * 1000, 1) : null;
+        const dNP =
+          curN !== null && pN !== null ? roundPrecision((curN - pN) * 1000, 1) : null;
+        const dZP =
+          curZ !== null && pZ !== null ? roundPrecision((curZ - pZ) * 1000, 1) : null;
+        for (const pv of [dEP, dNP, dZP]) {
+          const cell = ws.getCell(curRowIdx, cCursor);
+          if (pv !== null) {
+            cell.value = pv;
+            cell.numFmt = fmtDiffNumFmt(pv);
+          } else {
+            cell.value = '-';
+          }
+          cCursor += 1;
+        }
+      }
+    }
+
+    const isLastDataRow = curRowIdx === 5 + rows.length;
+    for (let c = 1; c <= totalCols; c++) {
+      const cell = ws.getCell(curRowIdx, c);
+      const isNoteCell = noteCellRanges.some(
+        (rng) => c >= rng.startCol && c <= rng.endCol
+      );
+      cell.font = isNoteCell
+        ? { name: 'Calibri', size: 9.5, italic: true, color: { argb: 'FF92400E' } }
+        : {
+            name: 'Calibri',
+            size: 10,
+            bold: c === 1,
+            color: { argb: 'FF0F172A' },
+          };
+      cell.alignment = {
+        horizontal: 'center',
+        vertical: 'middle',
+      };
+      if (isNoteCell) {
+        cell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: 'FFFFFBEB' },
+        };
+      }
+      cell.border = {
+        top: thinDark,
+        bottom: isLastDataRow ? mediumDark : thinDark,
+        left: c === 1 ? mediumDark : thinDark,
+        right: c === totalCols ? mediumDark : thinDark,
+      };
+    }
+
+    curRowIdx += 1;
+  }
+
+  // Column widths tuned to match attachment proportions cleanly
+  ws.columns = colKinds.map((kind) => {
+    if (kind === 'id') return { width: 17 };
+    if (kind === 'desc') return { width: 22 };
+    if (kind === 'coord') return { width: 13.5 };
+    return { width: 8.5 };
+  });
+
+  return ws;
+}
+
+export async function exportSurvey3dPositionTableToExcel(
+  project: Project,
+  survey3d: ProjectSurvey3dData,
+  selectedSurveyId?: string,
+  tableOptions?: {
+    includeTableCoords?: boolean;
+    includeTableLateral?: boolean;
+    includeTablePerp?: boolean;
+  }
+): Promise<ExportResult> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Geotechnical Installation Tool';
+  wb.created = new Date();
+  await addPositionMonitoringExcelJsSheet(
+    wb,
+    project,
+    survey3d,
+    selectedSurveyId,
+    tableOptions
+  );
+
+  const buf = await wb.xlsx.writeBuffer();
+  const bytes = new Uint8Array(buf);
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const safeName = `${project.name}-3D_Position_Monitoring-${dateTag}`
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/_+/g, '_');
+
+  return saveOrShareFile(bytes, `${safeName}.xlsx`, XLSX_MIME, {
+    category: 'excel',
+    projectId: project.id,
+    projectName: project.name,
+    boreholeName: '3D Surveys Table',
+  });
+}
+
 export async function exportSurvey3dToExcel(
   project: Project,
   survey3d: ProjectSurvey3dData,
   scope: 'recent' | 'all' = 'all',
-  selectedSurveyId?: string
+  selectedSurveyId?: string,
+  tableOptions?: {
+    includeTableCoords?: boolean;
+    includeTableLateral?: boolean;
+    includeTablePerp?: boolean;
+  }
 ): Promise<ExportResult> {
-  const wb = XLSX.utils.book_new();
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Geotechnical Installation Tool';
+  wb.created = new Date();
   const computed = computeSurvey3dDisplacements(survey3d, selectedSurveyId);
   const { sortedSurveys, targetSurvey, baselineSurvey, previousSurvey, rows } = computed;
   const setupMap = new Map(survey3d.setups.map((s) => [s.id, s.name]));
@@ -2094,6 +2682,7 @@ export async function exportSurvey3dToExcel(
         )
       : sortedSurveys;
 
+  const structureLines = survey3d.structureLines ?? [];
   const overviewRows: ExcelCell[][] = [
     ['Manual Monitoring — 3D Surveys Export'],
     ['Project', project.name],
@@ -2132,11 +2721,54 @@ export async function exportSurvey3dToExcel(
     ['Configured Movement Triggers'],
     ['Label', 'Threshold (mm)', 'Colour Hex'],
     ...survey3d.triggers.map((t) => [t.label, t.thresholdMm, t.color]),
+    ...(structureLines.length > 0
+      ? [
+          [],
+          ['Configured Structure / Wall Lines (Perpendicular Formula: ΔE·nE + ΔN·nN)'],
+          [
+            'Name',
+            'Start E (m)',
+            'Start N (m)',
+            'End E (m)',
+            'End N (m)',
+            'Normal Vector (nE, nN)',
+            '+ Meaning',
+            '- Meaning',
+            'Assigned Sets',
+          ],
+          ...structureLines.map((line) => {
+            const vec = computeStructureLineVectors(line);
+            const normalStr = vec
+              ? `(${roundPrecision(vec.normalE, 4)}, ${roundPrecision(vec.normalN, 4)})`
+              : '';
+            return [
+              line.name,
+              line.startE,
+              line.startN,
+              line.endE,
+              line.endN,
+              normalStr,
+              line.positiveLabel || '+',
+              line.negativeLabel || '-',
+              (line.assignedSetNames ?? []).join(', '),
+            ];
+          }),
+        ]
+      : []),
   ];
 
-  const wsOverview = XLSX.utils.aoa_to_sheet(overviewRows);
-  wsOverview['!cols'] = [{ wch: 28 }, { wch: 22 }, { wch: 16 }, { wch: 16 }, { wch: 26 }];
-  XLSX.utils.book_append_sheet(wb, wsOverview, 'Overview & Setups');
+  appendAoaToExcelJsSheet(wb, 'Overview & Setups', overviewRows, [
+    28, 22, 16, 16, 26, 22, 22, 22, 24,
+  ]);
+
+  // Formatted 3D Position Monitoring sheet matching attachment + Company Logo
+  await addPositionMonitoringExcelJsSheet(
+    wb,
+    project,
+    survey3d,
+    selectedSurveyId,
+    tableOptions
+  );
 
   const summaryRows: ExcelCell[][] = [
     [
@@ -2152,11 +2784,17 @@ export async function exportSurvey3dToExcel(
       'ΔE vs Base (mm)',
       'ΔN vs Base (mm)',
       'ΔElev vs Base (mm)',
+      'Lateral Base (mm)',
+      'Lateral Bearing (deg)',
+      'Assigned Wall Line',
+      'Perp Base (mm)',
       '3D Vector (mm)',
       'ΔE vs Prev (mm)',
       'ΔN vs Prev (mm)',
       'ΔElev vs Prev (mm)',
-      'Status',
+      'Lateral Prev (mm)',
+      'Perp Prev (mm)',
+      'Status / Note',
     ],
   ];
 
@@ -2164,6 +2802,10 @@ export async function exportSurvey3dToExcel(
     const setupNames = (r.point.assignedSetupIds ?? [])
       .map((id) => setupMap.get(id) ?? id)
       .join(', ');
+    const targetMissingNote =
+      !r.current && targetSurvey
+        ? getPointMissingNoteFromEpoch(targetSurvey, r.point)
+        : null;
     summaryRows.push([
       r.point.pointId,
       r.point.setName,
@@ -2177,26 +2819,31 @@ export async function exportSurvey3dToExcel(
       r.deltaBaseEastingMm,
       r.deltaBaseNorthingMm,
       r.deltaBaseElevMm,
+      r.deltaBaseLateralMm,
+      r.deltaBaseLateralBearingDeg,
+      r.assignedStructureLine?.name || '',
+      r.deltaBasePerpMm,
       r.deltaBase3dMm,
       r.deltaPrevEastingMm,
       r.deltaPrevNorthingMm,
       r.deltaPrevElevMm,
-      r.triggerLabel,
+      r.deltaPrevLateralMm,
+      r.deltaPrevPerpMm,
+      targetMissingNote ? `No Reading: ${targetMissingNote}` : r.triggerLabel,
     ]);
   }
-  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
-  wsSummary['!cols'] = [
-    { wch: 12 },
-    { wch: 16 },
-    { wch: 20 },
-    ...Array.from({ length: 13 }, () => ({ wch: 14 })),
-    { wch: 14 },
-  ];
-  XLSX.utils.book_append_sheet(wb, wsSummary, 'Displacements Summary');
+  appendAoaToExcelJsSheet(wb, 'Displacements Summary', summaryRows, [
+    12,
+    16,
+    20,
+    ...Array.from({ length: 19 }, () => 15),
+    18,
+  ]);
 
-  // Movement history sheets per direction (dates across columns or rows)
   const ptIds = survey3d.points.map((p) => p.pointId);
-  const makeDeltaMatrix = (axis: 'easting' | 'northing' | 'elevation'): ExcelCell[][] => {
+  const makeDeltaMatrix = (
+    axis: 'easting' | 'northing' | 'elevation' | 'lateral' | 'perpendicular'
+  ): ExcelCell[][] => {
     const out: ExcelCell[][] = [['Survey Date & Time', 'Label', 'Operator', ...ptIds]];
     for (const ep of epochsToExport) {
       const row: ExcelCell[] = [
@@ -2206,80 +2853,112 @@ export async function exportSurvey3dToExcel(
       ];
       for (const pt of survey3d.points) {
         const cur = getPointCoordFromEpoch(ep, pt);
+        if (!cur) {
+          const note = getPointMissingNoteFromEpoch(ep, pt);
+          row.push(note || null);
+          continue;
+        }
         const baseEp = getPointCoordFromEpoch(baselineSurvey, pt);
-        const baseVal =
-          baseEp?.[axis] ??
-          (axis === 'easting'
-            ? pt.baseEasting
-            : axis === 'northing'
-            ? pt.baseNorthing
-            : pt.baseElevation);
-        const curVal = cur?.[axis] ?? null;
-        row.push(
-          curVal !== null && baseVal !== null
-            ? roundPrecision((curVal - baseVal) * 1000, 2)
-            : null
-        );
+        if (axis === 'lateral' || axis === 'perpendicular') {
+          const baseE = baseEp?.easting ?? pt.baseEasting ?? null;
+          const baseN = baseEp?.northing ?? pt.baseNorthing ?? null;
+          const dE =
+            cur.easting !== null && baseE !== null
+              ? (cur.easting - baseE) * 1000
+              : null;
+          const dN =
+            cur.northing !== null && baseN !== null
+              ? (cur.northing - baseN) * 1000
+              : null;
+          if (axis === 'lateral') {
+            row.push(computeLateralMovementMm(dE, dN).lateralMm);
+          } else {
+            const line = resolvePointStructureLine(pt, structureLines);
+            row.push(computePointPerpendicularMm(dE, dN, line).perpMm);
+          }
+        } else {
+          const baseVal =
+            baseEp?.[axis] ??
+            (axis === 'easting'
+              ? pt.baseEasting
+              : axis === 'northing'
+              ? pt.baseNorthing
+              : pt.baseElevation);
+          const curVal = cur[axis] ?? null;
+          row.push(
+            curVal !== null && baseVal !== null
+              ? roundPrecision((curVal - baseVal) * 1000, 2)
+              : null
+          );
+        }
       }
       out.push(row);
     }
     return out;
   };
 
-  const wsDE = XLSX.utils.aoa_to_sheet(makeDeltaMatrix('easting'));
-  wsDE['!cols'] = [{ wch: 20 }, { wch: 20 }, { wch: 16 }, ...ptIds.map(() => ({ wch: 12 }))];
-  XLSX.utils.book_append_sheet(wb, wsDE, 'Delta E (mm)');
+  const matrixWidths = [20, 20, 16, ...ptIds.map(() => 14)];
+  appendAoaToExcelJsSheet(wb, 'Delta E (mm)', makeDeltaMatrix('easting'), matrixWidths);
+  appendAoaToExcelJsSheet(wb, 'Delta N (mm)', makeDeltaMatrix('northing'), matrixWidths);
+  appendAoaToExcelJsSheet(wb, 'Delta Elev (mm)', makeDeltaMatrix('elevation'), matrixWidths);
+  appendAoaToExcelJsSheet(wb, 'Lateral (mm)', makeDeltaMatrix('lateral'), matrixWidths);
 
-  const wsDN = XLSX.utils.aoa_to_sheet(makeDeltaMatrix('northing'));
-  wsDN['!cols'] = [{ wch: 20 }, { wch: 20 }, { wch: 16 }, ...ptIds.map(() => ({ wch: 12 }))];
-  XLSX.utils.book_append_sheet(wb, wsDN, 'Delta N (mm)');
-
-  const wsDZ = XLSX.utils.aoa_to_sheet(makeDeltaMatrix('elevation'));
-  wsDZ['!cols'] = [{ wch: 20 }, { wch: 20 }, { wch: 16 }, ...ptIds.map(() => ({ wch: 12 }))];
-  XLSX.utils.book_append_sheet(wb, wsDZ, 'Delta Elev (mm)');
+  if (structureLines.length > 0) {
+    appendAoaToExcelJsSheet(
+      wb,
+      'Perpendicular (mm)',
+      makeDeltaMatrix('perpendicular'),
+      matrixWidths
+    );
+  }
 
   // Long format coordinate history sheet (all selected epochs)
   const coordHistory: ExcelCell[][] = [
-    ['Survey Date & Time', 'Label', 'Point ID', 'Set', 'Easting (m)', 'Northing (m)', 'Elevation (m)'],
+    [
+      'Survey Date & Time',
+      'Label',
+      'Point ID',
+      'Set',
+      'Easting (m)',
+      'Northing (m)',
+      'Elevation (m)',
+      'No Reading Note',
+    ],
   ];
   for (const ep of epochsToExport) {
     for (const pt of survey3d.points) {
       const c = getPointCoordFromEpoch(ep, pt);
-      if (!c) continue;
+      const note = !c ? getPointMissingNoteFromEpoch(ep, pt) : null;
+      if (!c && !note) continue;
       coordHistory.push([
         formatDateTimeShort(ep.timestamp),
         ep.label || '',
         pt.pointId,
         pt.setName,
-        c.easting,
-        c.northing,
-        c.elevation,
+        c?.easting ?? null,
+        c?.northing ?? null,
+        c?.elevation ?? null,
+        note || '',
       ]);
     }
   }
-  const wsHist = XLSX.utils.aoa_to_sheet(coordHistory);
-  wsHist['!cols'] = [
-    { wch: 20 },
-    { wch: 20 },
-    { wch: 12 },
-    { wch: 16 },
-    { wch: 15 },
-    { wch: 15 },
-    { wch: 15 },
-  ];
-  XLSX.utils.book_append_sheet(wb, wsHist, '3D Coordinates History');
+  appendAoaToExcelJsSheet(wb, '3D Coordinates History', coordHistory, [
+    20, 20, 12, 16, 15, 15, 15, 22,
+  ]);
 
   const dateTag = new Date().toISOString().slice(0, 10);
   const safeName = `${project.name}-3D_Surveys-${scope === 'recent' ? 'Recent' : 'All'}-${dateTag}`
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
     .replace(/_+/g, '_');
 
-  return saveOrShareFile(workbookToUint8Array(wb), `${safeName}.xlsx`, XLSX_MIME, {
+  const buf = await wb.xlsx.writeBuffer();
+  return saveOrShareFile(new Uint8Array(buf), `${safeName}.xlsx`, XLSX_MIME, {
     category: 'excel',
     projectId: project.id,
     projectName: project.name,
     boreholeName: '3D Surveys',
   });
 }
+
 
 

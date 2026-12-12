@@ -4,6 +4,59 @@ This file records every feature, configuration update, and bug fix implemented i
 
 ---
 
+## Revision 24 — `v1.24` · 3D Surveys Georeferenced Sketch Background, Position Monitoring Matrix & Multi-Set Lateral / Perpendicular Toggles (`2026-12-12`)
+- **Georeferenced Sketch Background & 2-Point Map Aligner in 3D Surveys (`src/components/Survey3dMapAndSketches.tsx`, `src/components/BackgroundMapAlignerModal.tsx`, `src/types/extensometer.ts`)**:
+  - Updated app version to **`1.24`** (`Revision 24`) and Windows/Android installer version to **`1.24.0`**.
+  - Added georeferenced **Sketch Background Overlay** support directly beneath Easting/Northing monitoring points, Total Station setups (`▲`), sight lines, and wall reference lines on the 3D **Point & Setup Map**.
+  - Integrated the interactive **2-Point Map Aligner** so uploaded drawings or photos (`PNG`, `JPG`, `WebP`, `SVG`, or Page-1 `PDF`) can be aligned by tapping coordinates or snapping directly to uploaded prisms/setups and matching points on the sketch, plus opacity control, **Boost CAD** contrast toggle, and fit-to-sketch zoom.
+- **Excel-Style 3D Position Monitoring Matrix (`Average Base readings + Last 3 Sets`) Across UI, PDF & Excel (`src/components/Survey3dView.tsx`, `src/utils/schematicExport.ts`, `src/utils/excel.ts`)**:
+  - Replaced the single-epoch displacement readout with a multi-tier **3D Position Monitoring** matrix displaying **Average Base readings** (`Easting`, `Northing`, `Level`) alongside up to the **last 3 survey sets**, each grouped into **Target Readings**, **Diff to base (mm)** (`dE`, `dN`, `dElev`), and **Diff to previous (mm)** (automatically omitted on the first set after Base).
+  - Exported the matching multi-tier table into an A4 Landscape **`3D Position Monitoring`** section in the **PDF Report** and a formatted **`3D Position Monitoring`** worksheet (with merged multi-row headers) in **Excel (.xlsx)** exports.
+- **Independent Coordinates, Lateral & Perpendicular Toggles Applied Across All Sets (`src/components/Survey3dView.tsx`, `src/utils/schematicExport.ts`, `src/utils/excel.ts`)**:
+  - Added independent **`Show / Hide Coordinates`**, **`Lateral Movement: ON / OFF`**, and **`Perpendicular: ON / OFF`** buttons above the 3D Monitoring table (keeping dedicated **`(i)`** formula info buttons beside each toggle and column header).
+  - Turning on **Lateral Movement** or **Perpendicular** now dynamically inserts **`Lat`** and/or **`Perp`** (`mm`) columns inside **`Diff to base (mm)`** for **all displayed survey sets** (not just the latest set) across the on-screen table, Landscape PDF report, and Excel workbook.
+- **No-Reading Reason Notes, Formatted Excel Matrix with Company Logo & Customizable PDF Report (`src/components/Survey3dCheckPanel.tsx`, `src/components/Survey3dView.tsx`, `src/utils/excel.ts`, `src/utils/schematicExport.ts`)**:
+  - Added **No-Reading Reason Notes** (e.g. `Prism obstructed`, `Scaffold / hoardings`, `Access restricted`, or custom text) in **Quality Check / Entry**, Excel epoch imports, and inline click-to-edit cells on the **3D Position Monitoring** table, rendered across merged coordinate cells in the UI, Excel, and PDF reports instead of missing coordinates.
+  - Added a dedicated **`Export Table (.xlsx)`** button and upgraded the **`3D Position Monitoring`** worksheet (via `ExcelJS`) with 3-tier merged centered headers, crisp dark cell borders, `0.000` formatting, amber missing-note spans, and the embedded **Company Logo** in the top-right corner.
+  - Added an interactive **PDF Report Section Chooser** modal allowing users to pick exactly which sections (Summary Metadata, Map/Sketch, Displacement Graphs per axis, Displacements Summary, Formulas Reference, Landscape 3D Position Monitoring Matrix + Coordinate/Lat/Perp options, and Chronological History) are included when exporting PDF reports.
+
+---
+
+## Revision 23 — `v1.23` · 3D Surveys Lateral & Perpendicular Movement, Wall Lines, Per-Structure Graphs & Formula Info (`2026-12-10`)
+- **Lateral Movement & Bearing (`src/utils/survey3dUtils.ts`, `src/components/Survey3dView.tsx`, `src/components/Survey3dCheckPanel.tsx`, `src/components/Survey3dMapAndSketches.tsx`)**:
+  - Updated app version to **`1.23`** (`Revision 23`) and Windows/Android installer version to **`1.23.0`**.
+  - Added horizontal **Lateral Movement** (`L = √(ΔE² + ΔN²)` in `mm`) and compass bearing (`0°–360°`) vs Baseline and Previous across the 3D Monitoring table, Field Quality Check, Map & Sketches (`Lateral Vectors` toggle with scaled displacement arrows and Selected Prism Inspector readout), Excel exports, and PDF report.
+- **Structure / Wall Reference Lines & Perpendicular Movement with User-Defined `+` / `−` Sign Conventions (`src/types/extensometer.ts`, `src/utils/survey3dUtils.ts`, `src/components/Survey3dMapAndSketches.tsx`, `src/utils/storage.ts`, `src/App.tsx`)**:
+  - Added **Structure / Wall Reference Lines** drawn via 2-point map picking (snapping to prisms or free Easting/Northing coordinates) or manual `Start E/N` and `End E/N` coordinate entry, with custom line Name, Colour, Set assignments (`assignedSetNames`), and individual Prism overrides (`assignedPointIds`).
+  - Added **User-Defined `+` and `−` Sign Conventions** (`positiveLabel`, `negativeLabel`) and a **`Flip +/−`** normal direction button, rendered live on the map with a solid `+` normal arrow, dashed `−` stub, and sign labels.
+  - Computes signed **Perpendicular Movement** (`ΔE·nE + ΔN·nN`) vs Baseline and Previous across the 3D Monitoring table, Quality Check, Map Inspector, Excel workbooks, and PDF report.
+- **Per-Structure Graphs, Editable Title/Axis Labels & Top-Right Company Logo (`src/components/Survey3dGraphsView.tsx`, `src/utils/schematicExport.ts`)**:
+  - Added `Lateral` and `Perpendicular` axes alongside `Easting`, `Northing`, and `Elevation`, plus `E, N & Elev` and `All 5 Axes` presets.
+  - Added **`Combined Graph` vs `By Structure`** grouping and per-structure filters so each monitored wall/area generates dedicated, report-ready E, N, and Elevation (plus Lateral/Perpendicular) charts.
+  - Added editable **Graph Title** (supporting `{structure}`, `{axis}`, and `{project}` placeholders), **Vertical (Y) Axis Text**, **Horizontal (X) Axis Text**, and a toggleable **Company Logo** positioned in the top-right corner of on-screen SVGs, downloaded PNGs, and PDF report charts.
+- **Formula Verification `(i)` Info Buttons & Export Coverage (`src/components/Survey3dFormulaModal.tsx`, `src/utils/excel.ts`, `src/utils/schematicExport.ts`)**:
+  - Added clickable `(i)` info buttons directly beside the **Lateral** and **Perp** column headers in both the 3D Monitoring table and Quality Check table, opening a verification modal with exact equations, active wall unit normal vectors `(nE, nN)`, `+` / `−` meanings, and a **Copy Formulas for Client** action.
+  - Updated **3D Surveys Excel Export** (`Overview & Setups`, `Displacements Summary`, `Lateral (mm)`, and `Perpendicular (mm)` sheets) and **PDF Report** (including grouped-by-structure charts, `Lat Base` / `Perp Base` table columns, and formula verification notes), plus improved pinch-zoom and responsive Point ID legibility on 3D Map & Sketches.
+
+---
+
+## Revision 22 — `v1.22` · Manual Monitoring 3D Surveys & Live Field Levelling Survey Run (`2026-12-07`)
+- **Manual Monitoring → 3D Surveys (`src/components/Survey3dView.tsx`, `src/components/Survey3dMapAndSketches.tsx`, `src/components/Survey3dGraphsView.tsx`, `src/components/Survey3dCheckPanel.tsx`, `src/utils/survey3dUtils.ts`)**:
+  - Added complete 3D prism & Total Station monitoring module stored per project alongside Levelling, including an interactive 2-setup / 9-prism sample job and **Move to Project** (Merge or Replace).
+  - Added true Easting/Northing coordinate plan + multi-sketch switcher (PNG, JPG, WebP, SVG, or Page-1 PDF), 1-tap Setup-to-Prism assignment, 3-axis displacement graphs (`E`, `N`, `Elevation`), Prefix-to-Dot field quality check, and Excel/PDF exports.
+- **Live Field Survey Run Mode (`src/components/LevellingView.tsx`, `src/components/LevellingSurveyRunPanel.tsx`)**:
+  - Replaced the static manual levelling survey form with an interactive point-by-point **Field Survey Run** checklist and live `Δ vs Baseline` / `Δ vs Previous` validation.
+
+---
+
+## Revision 21 — `v1.21` · Levelling Project Tools, High-Contrast Maps, Tab Settings & Android GitHub Updates (`2026-12-06`)
+- **Workspace Tab Visibility, Project Tools & Android GitHub Updater (`src/components/Sidebar.tsx`, `src/components/AndroidUpdateModal.tsx`, `.github/workflows/build-android.yml`)**:
+  - Added **Show / Hide Tabs** workspace settings, **Move Levelling Data to Another Project**, direct project creation/switching, and Android APK automated GitHub Releases builds + in-app updater.
+- **High-Contrast Background Maps, 2-Point Photo Aligner & Filtered PDF Reports (`src/components/Levelling3DViewer.tsx`, `src/utils/schematicExport.ts`)**:
+  - Added multiple saved background layers, **Boost CAD Line Contrast**, interactive **2-Point CAD → Photo Aligner**, and embedded displacement graphs + chronological history matrix in Levelling PDF reports.
+
+---
+
 ## Revision 20 — `v1.20` · Manual Monitoring → Levelling (3D Site Sketch, Ground Surface & Trigger Heatmap) (`2026-12-05`)
 - **Manual Monitoring → Levelling Workspace (`src/components/LevellingView.tsx`, `src/utils/levellingUtils.ts`, `src/types/extensometer.ts`)**:
   - Updated app version to **`1.20`** (`Revision 20`) and desktop installer version to **`1.20.0`**.

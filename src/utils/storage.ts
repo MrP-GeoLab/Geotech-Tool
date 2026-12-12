@@ -44,6 +44,9 @@ function normalizeProjects(projects: Project[]): Project[] {
           points: Array.isArray(p.survey3dData.points) ? p.survey3dData.points : [],
           surveys: Array.isArray(p.survey3dData.surveys) ? p.survey3dData.surveys : [],
           sketches: Array.isArray(p.survey3dData.sketches) ? p.survey3dData.sketches : [],
+          structureLines: Array.isArray(p.survey3dData.structureLines)
+            ? p.survey3dData.structureLines
+            : [],
         }
       : undefined,
     boreholes: (p.boreholes || []).map((bh) => ({
@@ -737,6 +740,16 @@ export function mergeDatabases(
           if (!existingSkIds.has(sk.id)) {
             cur3d.sketches.push(structuredClone(sk));
           }
+        }
+        if (Array.isArray(inc3d.structureLines)) {
+          const curLines = cur3d.structureLines ?? [];
+          const existingLineIds = new Set(curLines.map((l) => l.id));
+          for (const line of inc3d.structureLines) {
+            if (!existingLineIds.has(line.id)) {
+              curLines.push(structuredClone(line));
+            }
+          }
+          cur3d.structureLines = curLines;
         }
       }
     }
