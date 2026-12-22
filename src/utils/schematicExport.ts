@@ -1212,6 +1212,7 @@ export interface VwpReportSensorRow {
   headMh2o: string;
   equivKpa: string;
   nodeSerial: string;
+  nodeChannel?: string;
   gatewaySerial: string;
   notes?: string;
 }
@@ -1480,7 +1481,7 @@ export async function exportVwpInstallationReportPdf(
         const hasExtraZones = Boolean(
           s.filterSandRange || s.bentoniteAboveRange || s.bentoniteBelowRange
         );
-        ensureSpace(hasExtraZones ? 58 : 48);
+        ensureSpace(hasExtraZones ? 62 : 52);
         doc.setDrawColor(203, 213, 225);
         doc.setFillColor(248, 250, 252);
         doc.rect(margin, y, contentW, 7, 'FD');
@@ -1504,6 +1505,7 @@ export async function exportVwpInstallationReportPdf(
           ['Linear (mH2O/dig)', s.kFactorMh2o || '-'],
           ['Cert Zero (0 PSI/kPa)', s.certZeroDigits || '-'],
           ['Node S/N', s.nodeSerial || '-'],
+          ['Channel No.', s.nodeChannel || '-'],
           ['Gateway S/N', s.gatewaySerial || '-'],
         ];
         const rightSensorPairs: Array<[string, string]> = [

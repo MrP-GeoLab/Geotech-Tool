@@ -34,9 +34,11 @@ const CATEGORY_OPTIONS: Array<{
   { id: 'shift_report', label: 'Shift Reports' },
   { id: 'vwp_report', label: 'VWP Reports' },
   { id: 'magex_report', label: 'MagEx Reports' },
+  { id: 'inclinometer_report', label: 'Inclinometers' },
+  { id: 'strain_gauge_report', label: 'Strain Gauges' },
   { id: 'schematic', label: 'Schematics' },
   { id: 'graph', label: 'Graphs' },
-  { id: 'excel', label: 'Excel' },
+  { id: 'excel', label: 'Excel / CSV' },
   { id: 'backup', label: 'Backups' },
 ];
 
@@ -44,9 +46,11 @@ const CATEGORY_LABELS: Record<StoredReportCategory, string> = {
   shift_report: 'Shift Report',
   vwp_report: 'VWP Report',
   magex_report: 'MagEx Report',
+  inclinometer_report: 'Inclinometer Report',
+  strain_gauge_report: 'Strain Gauge Report',
   schematic: 'Schematic',
   graph: 'Graph',
-  excel: 'Excel',
+  excel: 'Excel / CSV',
   backup: 'JSON Backup',
   other: 'Export',
 };
@@ -225,7 +229,7 @@ export function SavedReportsView({ onNotify }: SavedReportsViewProps) {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-mono font-semibold text-slate-700">
               {reports.length} file{reports.length === 1 ? '' : 's'} ·{' '}
               {formatBytes(totalBytes)}

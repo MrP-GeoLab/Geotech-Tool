@@ -4,13 +4,15 @@ import { APP_REVISION, APP_VERSION } from '../constants/version';
 export function ChangelogView() {
   return (
     <div className="space-y-5">
-      <div className="rounded-lg border border-slate-200 bg-white p-5">
-        <h1 className="text-xl font-bold tracking-tight text-slate-900">
-          Changelog · Geotechnical Installation Tool v{APP_VERSION}
-        </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Simplified summary of features added, improvements made, and bugs fixed up to Revision {APP_REVISION}.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-5">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900">
+            Changelog · Geotechnical Installation Tool v{APP_VERSION}
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">
+            Simplified summary of features added, improvements made, and bugs fixed up to Revision {APP_REVISION}.
+          </p>
+        </div>
       </div>
 
       <div className="space-y-3">

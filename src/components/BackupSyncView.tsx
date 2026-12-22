@@ -14,6 +14,7 @@ import {
   validateBackupJson,
 } from '../utils/storage';
 import { PWAInstallCard } from './PWAInstallPanel';
+import { FirebaseCloudSyncCard } from './FirebaseCloudSyncCard';
 import { APP_REVISION, APP_VERSION } from '../constants/version';
 
 interface BackupSyncViewProps {
@@ -40,6 +41,7 @@ export function BackupSyncView({
   const [exportNotice, setExportNotice] = useState<{ ok: boolean; text: string } | null>(
     null
   );
+  const [isExporting, setIsExporting] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
 
   const totalBoreholes = database.projects.reduce(
@@ -98,6 +100,24 @@ export function BackupSyncView({
 
   return (
     <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3.5">
+        <div>
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
+            Backup, Sync &amp; Device Transfer
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500">
+            Back up projects to Firebase Cloud, export portable JSON backups, or
+            install offline PWA
+          </p>
+        </div>
+      </div>
+
+      <FirebaseCloudSyncCard
+        database={database}
+        activeProject={activeProject}
+        onImportDatabase={onImportDatabase}
+      />
+
       <PWAInstallCard />
 
       {/* Device-to-Device Backup Export & Import */}
@@ -123,24 +143,88 @@ export function BackupSyncView({
             <button
               type="button"
               onClick={async () => {
-                const res = await exportDatabaseToJson(database.projects);
-                setExportNotice({ ok: res.ok, text: res.message });
+                setIsExporting(true);
+                setExportNotice(null);
+                try {
+                  const res = await exportDatabaseToJson(database.projects);
+                  setExportNotice({ ok: res.ok, text: res.message });
+                } catch (err) {
+                  setExportNotice({
+                    ok: false,
+                    text:
+                      err instanceof Error
+                        ? `Backup export failed: ${err.message}`
+                        : 'Backup export failed.',
+                  });
+                } finally {
+                  setIsExporting(false);
+                }
               }}
-              disabled={database.projects.length === 0}
+              disabled={database.projects.length === 0 || isExporting}
               className="min-h-[44px] inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-sky-700 disabled:bg-slate-300"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
-              <span>Export All Data (.json)</span>
+              <span>{isExporting ? 'Exporting...' : 'Export All Data (.json)'}</span>
             </button>
 
             {activeProject && (
               <button
                 type="button"
                 onClick={async () => {
-                  const res = await exportProjectToExcel(activeProject, deltaUnit);
-                  setExportNotice({ ok: res.ok, text: res.message });
+                  setIsExporting(true);
+                  setExportNotice(null);
+                  try {
+                    const slug = activeProject.name
+                      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+                      .replace(/_+/g, '_');
+                    const res = await exportDatabaseToJson(
+                      [activeProject],
+                      `${slug || 'project'}-backup`
+                    );
+                    setExportNotice({ ok: res.ok, text: res.message });
+                  } catch (err) {
+                    setExportNotice({
+                      ok: false,
+                      text:
+                        err instanceof Error
+                          ? `Project backup failed: ${err.message}`
+                          : 'Project backup failed.',
+                    });
+                  } finally {
+                    setIsExporting(false);
+                  }
                 }}
-                className="min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                disabled={isExporting}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-sky-300 bg-sky-50 px-4 py-2.5 text-sm font-semibold text-sky-900 hover:bg-sky-100 disabled:opacity-50"
+              >
+                <Download className="w-4 h-4 text-sky-700" aria-hidden="true" />
+                <span>Export Active Project (.json)</span>
+              </button>
+            )}
+
+            {activeProject && (
+              <button
+                type="button"
+                onClick={async () => {
+                  setIsExporting(true);
+                  setExportNotice(null);
+                  try {
+                    const res = await exportProjectToExcel(activeProject, deltaUnit);
+                    setExportNotice({ ok: res.ok, text: res.message });
+                  } catch (err) {
+                    setExportNotice({
+                      ok: false,
+                      text:
+                        err instanceof Error
+                          ? `Excel export failed: ${err.message}`
+                          : 'Excel export failed.',
+                    });
+                  } finally {
+                    setIsExporting(false);
+                  }
+                }}
+                disabled={isExporting}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
                 <FileSpreadsheet className="w-4 h-4 text-emerald-700" aria-hidden="true" />
                 <span>Export Active Project Excel</span>
@@ -181,11 +265,12 @@ export function BackupSyncView({
             </span>
             <input
               type="file"
-              accept=".json,application/json"
+              accept=".json,application/json,text/plain,application/octet-stream"
               className="sr-only"
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (f) handleBackupFileChange(f);
+                e.target.value = '';
               }}
             />
           </label>

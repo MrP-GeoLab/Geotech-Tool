@@ -211,6 +211,12 @@ function buildFiltersForFilename(filename) {
       { name: 'All Files', extensions: ['*'] },
     ];
   }
+  if (ext === 'csv') {
+    return [
+      { name: 'CSV Spreadsheet (*.csv)', extensions: ['csv'] },
+      { name: 'All Files', extensions: ['*'] },
+    ];
+  }
   if (ext === 'json') {
     return [
       { name: 'JSON Backup (*.json)', extensions: ['json'] },
@@ -311,6 +317,17 @@ function createMainWindow() {
   });
 
   const devUrl = process.env.ELECTRON_START_URL;
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    const isInternal =
+      targetUrl.startsWith(APP_URL) ||
+      targetUrl.startsWith('http://localhost:3000') ||
+      (devUrl && targetUrl.startsWith(devUrl));
+    if (!isInternal && (targetUrl.startsWith('https://') || targetUrl.startsWith('http://'))) {
+      event.preventDefault();
+      void shell.openExternal(targetUrl);
+    }
+  });
+
   if (devUrl) {
     void mainWindow.loadURL(devUrl);
   } else {
@@ -369,6 +386,13 @@ app.whenReady().then(() => {
     } catch {
       return new Response('Internal error', { status: 500 });
     }
+  });
+
+  session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+    const url = webContents?.getURL() || '';
+    const isTrustedAppOrigin =
+      url.startsWith(APP_URL) || url.startsWith('http://localhost:3000');
+    return isTrustedAppOrigin && (permission === 'media' || permission === 'fullscreen');
   });
 
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {

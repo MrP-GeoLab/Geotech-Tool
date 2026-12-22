@@ -1,0 +1,219 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private sync profile and preferences for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown in the Backup & Sync panel."
+        },
+        "autoBackupEnabled": {
+          "type": "boolean",
+          "description": "Whether automatic cloud backup is enabled when online."
+        },
+        "lastSyncedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest completed cloud backup."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "autoBackupEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudProject": {
+      "title": "CloudProject",
+      "description": "Metadata summary for a synced geotechnical project owned by a user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Firestore-safe project document ID."
+        },
+        "localProjectId": {
+          "type": "string",
+          "description": "Original local Project.id preserved for exact round-trip merges."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "name": {
+          "type": "string",
+          "description": "Project name."
+        },
+        "client": {
+          "type": "string",
+          "description": "Optional client name."
+        },
+        "unit": {
+          "type": "string",
+          "enum": ["m", "ft"],
+          "description": "Project measurement unit."
+        },
+        "projectCreatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp when the local project was originally created."
+        },
+        "boreholeCount": {
+          "type": "integer",
+          "description": "Count of boreholes in the project."
+        },
+        "readingCount": {
+          "type": "integer",
+          "description": "Total MagEx reading sessions across boreholes."
+        },
+        "moduleIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "List of synced module document IDs stored in the modules subcollection."
+        },
+        "omittedMediaCount": {
+          "type": "integer",
+          "description": "Count of oversized embedded media blobs omitted from cloud sync to stay within Firestore 1 MiB document limits."
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Cloud sync schema version."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the cloud project record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the cloud project record was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "localProjectId",
+        "ownerId",
+        "name",
+        "client",
+        "unit",
+        "projectCreatedAt",
+        "boreholeCount",
+        "readingCount",
+        "moduleIds",
+        "omittedMediaCount",
+        "schemaVersion",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProjectModule": {
+      "title": "ProjectModule",
+      "description": "Structured native Firestore map containing a single engineering module dataset for a project.",
+      "type": "object",
+      "properties": {
+        "moduleId": {
+          "type": "string",
+          "enum": [
+            "boreholes",
+            "shift_reports",
+            "crack_meters",
+            "levelling",
+            "survey3d",
+            "dcp",
+            "tunnel",
+            "inclinometers",
+            "strain_gauges"
+          ],
+          "description": "Identifier of the engineering module stored in this document."
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Parent cloud project document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Native Firestore Map storing the module data arrays and settings."
+        },
+        "itemCount": {
+          "type": "integer",
+          "description": "Summary count of records stored in this module."
+        },
+        "omittedMediaCount": {
+          "type": "integer",
+          "description": "Number of oversized inline images omitted from this module document."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the module document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the module document was last updated."
+        }
+      },
+      "required": [
+        "moduleId",
+        "projectId",
+        "ownerId",
+        "payload",
+        "itemCount",
+        "omittedMediaCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user sync profile keyed by Firebase Auth UID. Strictly accessible only by the authenticated owner."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/CloudProject"
+      },
+      "description": "User-owned cloud project metadata summary documents."
+    },
+    "/users/{userId}/projects/{projectId}/modules/{moduleId}": {
+      "schema": {
+        "$ref": "#/entities/ProjectModule"
+      },
+      "description": "Per-module structured project datasets split into separate documents to keep payloads under the 1 MiB Firestore document limit."
+    }
+  }
+}

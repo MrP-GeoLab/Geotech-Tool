@@ -10,6 +10,55 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    revision: 26,
+    version: '1.26',
+    date: '2026-12-22',
+    title: 'Inclinometers, Strain Gauges, 3D Strata Cutaway, Sensor Register, Materials Finder & Android/Windows Parity',
+    added: [
+      'Inclinometers Section (3 Integrated Sub-Views): full geotechnical inclinometer workflow stored per project with starter sample borehole data, backed up to JSON and Firebase Cloud Sync.',
+      'Inclinometer Installation, Grout Calculator & Site Diary: configure 70 mm or 85 mm grooved ABS casing (Quick-Lock, Snap-Seal, or Telescopic), borehole depth, GL (mAOD), TOC stick-up, base fixity socket, interactive A+/A- & B+/B- groove azimuth compass rosette, geological strata, isolated zoomable borehole schematic SVG (scaling text cleanly without overlap), cement-bentonite grout calculator with verified soil-stiffness presets & mixing sequence guide, casing & materials usage summary in reports, site diary, site photos, and PDF/Word (.docx) installation reports.',
+      'Manual Inclinometer Probe & CSV Upload: upload biaxial probe CSV files (RST Digital MEMS, Geokon GK-604D, Slope Indicator Digitilt, Sisgeo — auto-detecting Depth, A0, A180, B0, B180 headers, gauge length, and probe scale factor), download a sample CSV template, verify QA/QC Checksums (A0 + A180, B0 + B180), compute bias-corrected incremental & bottom-up cumulative displacement (A-axis, B-axis, Resultant, Change vs Baseline), inspect interactive A/B Cumulative, Incremental, Checksum QA & Polar Trajectory charts, and export PDF/CSV/Word reports.',
+      'IPI Automation (In-Place Inclinometers): configure fixed strings of linked biaxial MEMS/VW tilt sensors inside grooved casing with Sensor Serial, Depth, Gauge Length, Wireless Node Serial Number + Channel Number, Gateway Serial Number, RS-485 bus address, baseline/zero tilt readings, temperature, alert thresholds, multi-epoch cumulative IPI profile charts, and interactive IPI chain schematic.',
+      'Strain Gauges Section (All 7 Geotechnical & Structural Types): Arc-Weldable VW, Spot-Weldable VW, Embedment Concrete VW, Sister Bar / Rebar VW, Surface-Mount Bolted/Clamp-On VW, Foil Electrical Resistance (Quarter/Half/Full Wheatstone Bridge), and Fiber Optic (FBG) strain gauges.',
+      'Verified Strain Gauge Engineering Math, Installation Drawings & Photos: interactive SVG technical installation cross-section schematic tailored to each gauge type, verified surface-prep & mounting checklist, Vibrating Wire microstrain & thermal expansion correction calculator with optional Young’s Modulus stress estimate (MPa), Node Serial Number + Channel Number & Gateway tracking, live monitoring trend chart, site photo gallery, custom drawing/PDF upload, and PDF/Word (.docx) report export.',
+      '3D Geological Strata Cutaway Block Viewer (VWP, MagEx & Inclinometer): click "3D Strata View" inside any borehole Geological Strata Log to inspect a procedural 3D cross-section block textured by actual logged lithology and depths, complete with multi-part casing, couplings, TOC headworks, grout/filter zones, bentonite seals, spider magnets/datum rings, VWP tips, IPI tilt sensors, Cutaway / Section / X-Ray / Solid modes, Explode slider, Labels toggle, camera presets, and cross-platform PNG export.',
+      'Installed Sensors Register (Table & Card Views): centralized register listing every installed instrument across all projects with S/N, Node/Channel, Gateway, depth, install date, and latest reading. Includes multi-filters, deep click-to-open navigation to the exact project/sensor, Table vs Card view switcher, and filtered CSV export.',
+      'Materials & Suppliers Finder: search verified industrial and geotechnical distributors for logger batteries (e.g. Saft LS14500, LSH20, LS33600), inclinometer casing, bentonite pellets, tremie pipe, and enclosures; manage a local per-project Reorder List with CSV export. Automatically offers direct verified supplier search links in standalone Windows/Android or offline modes.',
+      'Export Active Project (.json) in Backup & Sync, plus permanent Android build guards (scripts/check-android-deps.mjs, scripts/configure-android.mjs, and scripts/verify-android-apk.mjs).',
+      'Project Report Builder & User Guide Integration: Inclinometers, Strain Gauges, 3D Strata Cutaway, Installed Sensors, and Materials & Suppliers are fully documented in the in-app Guide and downloadable PDF/Word User Guides.',
+    ],
+    changed: [
+      'Moved Installed Sensors and Materials & Suppliers to the bottom of the navigation tree right before Backup & Sync and Changelog (matching Workspace Tab Settings and User Guide order).',
+      'Removed duplicate Guide buttons in sections where a Section Guide button already displayed identical guidance.',
+      'Aligned Windows desktop packaging (v1.26.0) with CSV save-dialog filters, external link browser guards, and media permission checks.',
+      'Created a full backup snapshot of Revision 25 (v1.25) prior to upgrading to Revision 26 (v1.26).',
+      'Extended Firebase Cloud Sync module schema and Firestore security rules to include Inclinometers and Strain Gauges modules while remaining 100% offline-first.',
+    ],
+    fixed: [
+      'Android APK Microphone & Voice Notes Permission: added native Android RECORD_AUDIO runtime permission handling (NativeVoicePlugin.java), Android 11+ SpeechRecognizer <queries>, and "Open Android App Permissions" + "Retry Microphone" buttons across MagEx Reading Entry, MagEx Installation, IPX Installation, and Camera Capture.',
+      'Android APK Excel, Project File & Backup Exports: bundled official Capacitor 9 plugins (@capacitor/core, @capacitor/filesystem, @capacitor/share, @capacitor/browser) with native MediaStore Downloads saving and Share sheet (NativeFileExportPlugin.java), routed all CSV/JSON/Excel/PDF/Word/PNG exports through the unified exporter, broadened Android-safe file picker accept filters, and added automated CI APK verification.',
+      'Resolved Cloud Run deployment stability and Vite client connection warnings.',
+      'Added graceful standalone Windows/Android handling and direct verified supplier links when the hosted live supplier search endpoint is unreachable.',
+    ],
+  },
+  {
+    revision: 25,
+    version: '1.25',
+    date: '2026-12-13',
+    title: 'DCP-to-CBR Geotechnical Converter & Manual Monitoring — Tunnel Monitoring (3D/2D, Cross-Sections, Prisms & Tiltmeters)',
+    added: [
+      'DCP to CBR Converter Workspace Tab (Tree Module): converts Dynamic Cone Penetrometer field Blows vs. Depth logs into estimated CBR (%) using verified empirical formulas (TRL Road Note 31, USACE/ASTM D6951, ASTM CL/CH Clays, Kleyn 1975 CSIR, and Kleyn & van Heerden 1983 TMH6), Powell/TRL Resilient Modulus (Mr = 17.6·CBR^0.64 MPa), DSN800, weighted mean CBR, quick single-reading calculator, and DN-to-CBR lookup table.',
+      'Side-by-Side Interactive DCP Plots & Automatic Layer Detection: Cumulative Blows vs. Depth graph with WinDCP/UK DCP piecewise linear slope-change breakpoint detection (plus manual boundary pinning) beside a stepped Estimated CBR (%) vs. Depth profile highlighting soft pockets beneath stiff crusts.',
+      'DCP Multi-Format Reports with Company Logo: export formatted engineering reports to Excel (.xlsx), PDF (.pdf), and Word (.docx) with custom uploadable or default Company Logo top-right and embedded side-by-side high-DPI charts.',
+      'Manual Monitoring -> Tunnel Monitoring: interactive Three.js 3D Tunnel Viewer (ribbed cast-iron lining rings, trackbeds, twin rails, Left/Right station platform decks, and clickable monitoring sections) paired with a synchronized 2D clickable Plan view.',
+      'Auto-Recognition (-A to -G) & Editable Cross-Section Profiles: automatically detects chainage + -A..-G prism IDs (and tiltmeters), places them onto Running Tunnel, Platform Left, or Platform Right cross-section schematics, computes horizontal/3D convergence chords and Track Cant (CA), colors icons/boxes by Alert thresholds, and prints editable Tunnel Headers + Company Logo across all sketches and convergence graphs.',
+      'Dual Prism & Tiltmeter Support + Filtered Icon Pickers: distinct circular Prism vs. rectangular MEMS Tiltmeter icons placed without overlapping labels, Both / Prisms Only / Tiltmeters Only visibility toggle, manual drag/click placement, and dedicated filtered assignment pickers (Prisms Only or Tiltmeters Only grouped by tunnel with "Hide already assigned" toggle).',
+    ],
+    changed: [
+      'Updated app version to 1.25 (Revision 25) and Windows/Android installer version to 1.25.0.',
+    ],
+  },
+  {
     revision: 24,
     version: '1.24',
     date: '2026-12-12',

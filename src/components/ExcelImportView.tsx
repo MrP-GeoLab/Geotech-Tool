@@ -283,14 +283,16 @@ export function ExcelImportView({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={downloadSampleExcelTemplate}
-            className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-          >
-            <Download className="w-4 h-4" aria-hidden="true" />
-            <span>Download Sample Template</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={downloadSampleExcelTemplate}
+              className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <Download className="w-4 h-4" aria-hidden="true" />
+              <span>Download Sample Template</span>
+            </button>
+          </div>
         </div>
 
         <label className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 px-6 py-8 text-center cursor-pointer hover:border-sky-500 hover:bg-sky-50/30 transition-colors">
@@ -303,7 +305,7 @@ export function ExcelImportView({
           </span>
           <input
             type="file"
-            accept=".xlsx,.xls,.csv"
+            accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/comma-separated-values,application/octet-stream"
             className="sr-only"
             onChange={(e) => {
               const f = e.target.files?.[0];

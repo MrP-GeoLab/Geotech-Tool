@@ -28,6 +28,16 @@ export const WORKSPACE_TABS: WorkspaceTabMeta[] = [
     description: 'Magnet Top/Bottom checks & spacing sketches',
   },
   {
+    id: 'inclinometers',
+    label: 'Inclinometers',
+    description: 'Casing installation, grout calculator, manual probe CSV & IPI automation',
+  },
+  {
+    id: 'strain_gauges',
+    label: 'Strain Gauges',
+    description: 'All 7 strain gauge types, installation drawings, photos & microstrain logs',
+  },
+  {
     id: 'crack_meters',
     label: 'Crack Meters',
     description: 'Tell-Tale optical scanner & movement history',
@@ -35,7 +45,12 @@ export const WORKSPACE_TABS: WorkspaceTabMeta[] = [
   {
     id: 'manual_monitoring',
     label: 'Manual Monitoring',
-    description: '3D Levelling site sketch, heatmap & displacement graphs',
+    description: '3D Levelling, 3D Surveys & Tunnel Monitoring (3D/2D & convergence)',
+  },
+  {
+    id: 'dcp_cbr',
+    label: 'DCP to CBR',
+    description: 'Dynamic Cone Penetrometer to CBR profile, breakpoints & reports',
   },
   {
     id: 'shift_report',
@@ -43,9 +58,24 @@ export const WORKSPACE_TABS: WorkspaceTabMeta[] = [
     description: 'Daily shift logs, crew, SHEQ & PDF/Word exports',
   },
   {
+    id: 'project_reports',
+    label: 'Project Reports',
+    description: 'Weekly, monthly & post-survey PDF/Word report builder',
+  },
+  {
     id: 'reports',
     label: 'Saved Reports',
     description: 'Offline archive of exported PDFs, PNGs & workbooks',
+  },
+  {
+    id: 'sensor_register',
+    label: 'Installed Sensors',
+    description: 'Master register of all installed sensors across projects with filters & quick jump',
+  },
+  {
+    id: 'materials',
+    label: 'Materials & Suppliers',
+    description: 'Search verified suppliers, live prices, stock & manage site reorder lists',
   },
   {
     id: 'backup',

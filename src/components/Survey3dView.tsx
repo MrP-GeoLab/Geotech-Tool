@@ -64,6 +64,7 @@ import { Survey3dMapAndSketches } from './Survey3dMapAndSketches';
 import { Survey3dGraphsView } from './Survey3dGraphsView';
 import { Survey3dCheckPanel } from './Survey3dCheckPanel';
 import { FormulaTopic, Survey3dFormulaModal } from './Survey3dFormulaModal';
+import { SectionGuideButton } from './SectionGuideModal';
 
 interface Survey3dViewProps {
   project: Project;
@@ -1071,6 +1072,8 @@ export function Survey3dView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <SectionGuideButton topicId="surveys_3d" subTopicId={activeTab} />
+
           <button
             type="button"
             onClick={() => coordInputRef.current?.click()}

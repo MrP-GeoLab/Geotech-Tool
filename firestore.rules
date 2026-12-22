@@ -1,0 +1,358 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: /users/{userId}
+    // Document ID: Firebase Auth UID
+    // Fields:
+    //   - uid: string (required, immutable, == userId)
+    //   - email: string (required, <= 320 chars)
+    //   - displayName: string (required, <= 120 chars)
+    //   - autoBackupEnabled: bool (required)
+    //   - lastSyncedAt: timestamp (optional, == request.time when set/updated)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - updatedAt: timestamp (required, == request.time on create/update)
+    //
+    // Collection: /users/{userId}/projects/{projectId}
+    // Document ID: Firestore-safe project ID
+    // Fields:
+    //   - id: string (required, immutable, == projectId)
+    //   - localProjectId: string (required, <= 200 chars)
+    //   - ownerId: string (required, immutable, == userId)
+    //   - name: string (required, 1..200 chars)
+    //   - client: string (required, 0..200 chars)
+    //   - unit: string (required, 'm' | 'ft')
+    //   - projectCreatedAt: string (required, 1..64 chars)
+    //   - boreholeCount: int (required, 0..5000)
+    //   - readingCount: int (required, 0..100000)
+    //   - moduleIds: list<string> (required, <= 12 items)
+    //   - omittedMediaCount: int (required, 0..10000)
+    //   - schemaVersion: int (required, == 1)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - updatedAt: timestamp (required, == request.time on create/update)
+    //
+    // Collection: /users/{userId}/projects/{projectId}/modules/{moduleId}
+    // Document ID: module enum ('boreholes' | 'shift_reports' | 'crack_meters' | 'levelling' | 'survey3d' | 'dcp' | 'tunnel' | 'inclinometers' | 'strain_gauges')
+    // Fields:
+    //   - moduleId: string (required, immutable, == moduleId)
+    //   - projectId: string (required, immutable, == projectId)
+    //   - ownerId: string (required, immutable, == userId)
+    //   - payload: map (required, <= 20 top-level keys)
+    //   - itemCount: int (required, 0..50000)
+    //   - omittedMediaCount: int (required, 0..10000)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - updatedAt: timestamp (required, == request.time on create/update)
+    //
+    // ===============================================================
+
+    // Default-deny catch-all rule
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Helper Functions
+    // ---------------------------------------------------------------
+
+    function isSignedIn() {
+      return request.auth != null
+        && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9._-]+$');
+    }
+
+    function isAllowedModuleId(moduleId) {
+      return moduleId in [
+        'boreholes',
+        'shift_reports',
+        'crack_meters',
+        'levelling',
+        'survey3d',
+        'dcp',
+        'tunnel',
+        'inclinometers',
+        'strain_gauges'
+      ];
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'autoBackupEnabled',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'autoBackupEnabled',
+          'lastSyncedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 320
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && data.autoBackupEnabled is bool
+        && (!('lastSyncedAt' in data) || data.lastSyncedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCloudProject(data, userId, projectId) {
+      return data.keys().hasAll([
+          'id',
+          'localProjectId',
+          'ownerId',
+          'name',
+          'client',
+          'unit',
+          'projectCreatedAt',
+          'boreholeCount',
+          'readingCount',
+          'moduleIds',
+          'omittedMediaCount',
+          'schemaVersion',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'localProjectId',
+          'ownerId',
+          'name',
+          'client',
+          'unit',
+          'projectCreatedAt',
+          'boreholeCount',
+          'readingCount',
+          'moduleIds',
+          'omittedMediaCount',
+          'schemaVersion',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string
+        && data.id == projectId
+        && data.localProjectId is string
+        && data.localProjectId.size() >= 1
+        && data.localProjectId.size() <= 200
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 200
+        && data.client is string
+        && data.client.size() <= 200
+        && data.unit in ['m', 'ft']
+        && data.projectCreatedAt is string
+        && data.projectCreatedAt.size() >= 1
+        && data.projectCreatedAt.size() <= 64
+        && data.boreholeCount is int
+        && data.boreholeCount >= 0
+        && data.boreholeCount <= 5000
+        && data.readingCount is int
+        && data.readingCount >= 0
+        && data.readingCount <= 100000
+        && data.moduleIds is list
+        && data.moduleIds.size() <= 12
+        && data.omittedMediaCount is int
+        && data.omittedMediaCount >= 0
+        && data.omittedMediaCount <= 10000
+        && data.schemaVersion is int
+        && data.schemaVersion == 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProjectModule(data, userId, projectId, moduleId) {
+      return data.keys().hasAll([
+          'moduleId',
+          'projectId',
+          'ownerId',
+          'payload',
+          'itemCount',
+          'omittedMediaCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'moduleId',
+          'projectId',
+          'ownerId',
+          'payload',
+          'itemCount',
+          'omittedMediaCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.moduleId is string
+        && data.moduleId == moduleId
+        && isAllowedModuleId(moduleId)
+        && data.projectId is string
+        && data.projectId == projectId
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.payload is map
+        && data.payload.keys().size() <= 20
+        && data.itemCount is int
+        && data.itemCount >= 0
+        && data.itemCount <= 50000
+        && data.omittedMediaCount is int
+        && data.omittedMediaCount >= 0
+        && data.omittedMediaCount <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------------------------------------------------------------
+    // /users/{userId}
+    // ---------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(request.resource.data, userId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (!('lastSyncedAt' in request.resource.data)
+          || request.resource.data.lastSyncedAt == request.time);
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(request.resource.data, userId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (!('lastSyncedAt' in request.resource.data.diff(resource.data).affectedKeys())
+          || request.resource.data.lastSyncedAt == request.time)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'email',
+          'displayName',
+          'autoBackupEnabled',
+          'lastSyncedAt',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // -------------------------------------------------------------
+      // /users/{userId}/projects/{projectId}
+      // -------------------------------------------------------------
+      match /projects/{projectId} {
+        allow get: if isValidId(userId)
+          && isValidId(projectId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(projectId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidCloudProject(request.resource.data, userId, projectId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isValidId(projectId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidCloudProject(request.resource.data, userId, projectId)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'localProjectId',
+            'name',
+            'client',
+            'unit',
+            'projectCreatedAt',
+            'boreholeCount',
+            'readingCount',
+            'moduleIds',
+            'omittedMediaCount',
+            'schemaVersion',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId)
+          && isValidId(projectId)
+          && isOwner(userId);
+
+        // -----------------------------------------------------------
+        // /users/{userId}/projects/{projectId}/modules/{moduleId}
+        // -----------------------------------------------------------
+        match /modules/{moduleId} {
+          allow get: if isValidId(userId)
+            && isValidId(projectId)
+            && isAllowedModuleId(moduleId)
+            && isOwner(userId)
+            && (resource == null || resource.data.ownerId == request.auth.uid);
+
+          allow list: if isOwner(userId)
+            && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isValidId(userId)
+            && isValidId(projectId)
+            && isAllowedModuleId(moduleId)
+            && isOwner(userId)
+            && exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId))
+            && get(/databases/$(database)/documents/users/$(userId)/projects/$(projectId)).data.ownerId == request.auth.uid
+            && isValidProjectModule(request.resource.data, userId, projectId, moduleId)
+            && request.resource.data.createdAt == request.time
+            && request.resource.data.updatedAt == request.time;
+
+          allow update: if isValidId(userId)
+            && isValidId(projectId)
+            && isAllowedModuleId(moduleId)
+            && isOwner(userId)
+            && exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId))
+            && get(/databases/$(database)/documents/users/$(userId)/projects/$(projectId)).data.ownerId == request.auth.uid
+            && isValidProjectModule(request.resource.data, userId, projectId, moduleId)
+            && request.resource.data.moduleId == resource.data.moduleId
+            && request.resource.data.projectId == resource.data.projectId
+            && request.resource.data.ownerId == resource.data.ownerId
+            && request.resource.data.createdAt == resource.data.createdAt
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'payload',
+              'itemCount',
+              'omittedMediaCount',
+              'updatedAt'
+            ]);
+
+          allow delete: if isValidId(userId)
+            && isValidId(projectId)
+            && isAllowedModuleId(moduleId)
+            && isOwner(userId);
+        }
+      }
+    }
+  }
+}

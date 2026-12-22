@@ -47,6 +47,8 @@ interface CrackMetersViewProps {
     crackMeters: TellTaleCrackMeter[]
   ) => void;
   onShowToast: (msg: string) => void;
+  focusMeterId?: string | null;
+  focusNonce?: number;
 }
 
 type LayerPreviewMode = 'overlay' | 'scale_layer' | 'red_layer';
@@ -306,15 +308,25 @@ export function CrackMetersView({
   onSelectSubView,
   onUpdateProjectCrackMeters,
   onShowToast,
+  focusMeterId,
+  focusNonce,
 }: CrackMetersViewProps) {
   const gauges = useMemo(
     () => project.tellTaleCrackMeters ?? [],
     [project.tellTaleCrackMeters]
   );
 
-  const [selectedGaugeId, setSelectedGaugeId] = useState<string>(
-    () => gauges[0]?.id ?? ''
+  const [selectedGaugeId, setSelectedGaugeId] = useState<string>(() =>
+    focusMeterId && gauges.some((g) => g.id === focusMeterId)
+      ? focusMeterId
+      : gauges[0]?.id ?? ''
   );
+
+  useEffect(() => {
+    if (focusMeterId && gauges.some((g) => g.id === focusMeterId)) {
+      setSelectedGaugeId(focusMeterId);
+    }
+  }, [focusMeterId, focusNonce, gauges]);
 
   useEffect(() => {
     if (gauges.length === 0) {
@@ -827,8 +839,10 @@ export function CrackMetersView({
           </button>
         </div>
 
-        <div className="text-xs sm:text-sm text-slate-500 font-medium">
-          Sub-pixel scale &amp; crosshair optical scanner (0.01 mm)
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="text-xs sm:text-sm text-slate-500 font-medium">
+            Sub-pixel scale &amp; crosshair optical scanner (0.01 mm)
+          </div>
         </div>
       </div>
 

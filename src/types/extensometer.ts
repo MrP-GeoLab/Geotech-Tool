@@ -253,6 +253,7 @@ export interface VwpSensorEntry {
   installedReading: VwpReadingPoint;
   referenceBaseMode: 'bucket' | 'air';
   nodeSerialNumber: string;
+  nodeChannelNumber?: string;
   gatewaySerialNumber: string;
   notes?: string;
 }
@@ -619,6 +620,453 @@ export interface ProjectSurvey3dData {
   triggers: LevellingTriggerLevel[];
 }
 
+export type DcpFormulaId =
+  | 'trl_road_note_31'
+  | 'usace_astm_d6951'
+  | 'astm_d6951_cl_clay'
+  | 'astm_d6951_ch_clay'
+  | 'kleyn_1975_csir'
+  | 'kleyn_van_heerden_1983';
+
+export interface DcpReadingRow {
+  id: string;
+  cumulativeBlows: number;
+  depthMm: number;
+  notes?: string;
+}
+
+export interface DcpTestRecord {
+  id: string;
+  testId: string;
+  location: string;
+  chainage?: string;
+  testDate: string;
+  operator?: string;
+  surfaceType?: string;
+  groundwaterNotes?: string;
+  hammerMassKg: number;
+  coneAngleDeg: 60 | 30;
+  seatingDepthMm: number;
+  formulaId: DcpFormulaId;
+  targetCbrPct: number;
+  autoDetectLayers: boolean;
+  layerSensitivity: number; // 1.0 - 3.0 (default 1.6)
+  manualLayerDepthsMm?: number[];
+  companyName?: string;
+  companyLogoDataUrl?: string | null;
+  useDefaultLogo?: boolean;
+  notes?: string;
+  readings: DcpReadingRow[];
+}
+
+export type TunnelProfileType = 'tunnel' | 'platform_left' | 'platform_right';
+
+export type TunnelInstrumentType = 'prism' | 'tiltmeter';
+
+export type TunnelInstrumentationFilter = 'both' | 'prisms' | 'tiltmeters';
+
+export type TunnelSectionRole = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'CUSTOM';
+
+export interface TunnelAlertThreshold {
+  id: string;
+  label: string;
+  thresholdMm: number;
+  tiltThresholdMmPerM?: number;
+  color: string;
+}
+
+export interface TunnelTube {
+  id: string;
+  name: string;
+  /** Header printed on all sketches & graphs for this tunnel (e.g. "Northern Line - Northbound") */
+  headerTitle: string;
+  /** Optional subtitle (e.g. "Viewed Looking South") */
+  defaultViewDirection?: string;
+  color: string;
+  notes?: string;
+}
+
+export interface TunnelCrossSectionSlot {
+  id: string;
+  /** Visual icon type placed on cross-section sketch */
+  instrumentType: TunnelInstrumentType;
+  /** Assigned instrument id (prism or tiltmeter), or undefined if unassigned slot */
+  instrumentId?: string;
+  /** Canonical suffix role A-G or CUSTOM */
+  role?: TunnelSectionRole;
+  /** Normalized SVG cross-section coordinates (0..1000 x 0..760 viewBox) */
+  xPct: number; // 0..100 across cross-section canvas
+  yPct: number; // 0..100 down cross-section canvas
+  label?: string;
+}
+
+export interface TunnelConvergenceChord {
+  id: string;
+  label: string;
+  fromSlotId: string;
+  toSlotId: string;
+  mode: 'diffX' | 'diffZ' | 'chord3d' | 'cant';
+}
+
+export interface TunnelSection {
+  id: string;
+  sectionCode: string; // e.g. "N2PP050", "N1PP058", "N1RP060"
+  tunnelId: string;
+  chainageLabel: string; // e.g. "Chainage 050m"
+  chainageM: number;
+  profileType: TunnelProfileType;
+  /** Which side of the cross-section Prism A starts on ('left' = A..E left-to-right; 'right' = A..E right-to-left) */
+  sideADirection?: 'left' | 'right';
+  viewDirection: string; // e.g. "Viewed Looking South"
+  centerE: number | null;
+  centerN: number | null;
+  centerRL: number | null;
+  radiusM: number;
+  bearingDeg?: number;
+  slots: TunnelCrossSectionSlot[];
+  chords: TunnelConvergenceChord[];
+  notes?: string;
+}
+
+export interface TunnelInstrument {
+  id: string;
+  pointId: string; // e.g. "N2PP050-A" or "N2PP050-T1"
+  instrumentType: TunnelInstrumentType;
+  tunnelId?: string;
+  sectionId?: string;
+  role?: TunnelSectionRole;
+  /** Local cross-section baseline coords (m) or global E/N/RL (m) */
+  baseX: number | null;
+  baseY: number | null;
+  baseZ: number | null;
+  /** Tiltmeter baseline readings (mm/m) if instrumentType === 'tiltmeter' */
+  baseTiltA?: number | null;
+  baseTiltB?: number | null;
+  gaugeLengthM?: number | null;
+  linkedPrismId?: string;
+  notes?: string;
+}
+
+export interface TunnelReadingValue {
+  x?: number | null;
+  y?: number | null;
+  z?: number | null;
+  tiltA?: number | null;
+  tiltB?: number | null;
+}
+
+export interface TunnelSurveyEpoch {
+  id: string;
+  timestamp: string;
+  label?: string;
+  operator?: string;
+  readingsByInstrumentId: Record<string, TunnelReadingValue | null>;
+  missingNotesByInstrumentId?: Record<string, string>;
+  notes?: string;
+}
+
+export interface TunnelMonitoringProjectData {
+  tunnels: TunnelTube[];
+  sections: TunnelSection[];
+  instruments: TunnelInstrument[];
+  epochs: TunnelSurveyEpoch[];
+  baselineEpochId?: string;
+  instrumentationFilter: TunnelInstrumentationFilter;
+  alerts: TunnelAlertThreshold[];
+  showDeltaValuesOnSketch: boolean;
+  showConvergenceBoxesOnSketch: boolean;
+  useCustomLogo?: boolean;
+  customLogoDataUrl?: string | null;
+}
+
+// ============================================================================
+// Inclinometers (Installation, Manual Probe CSV, and IPI Automation)
+// ============================================================================
+
+export type InclinometerSubView = 'installation' | 'manual_surveys' | 'ipi_automation';
+
+export type InclinometerCouplingType =
+  | 'quick_lock'
+  | 'snap_seal'
+  | 'flush_threaded'
+  | 'telescopic';
+
+export type InclinometerCasingMaterial = 'ABS' | 'PVC' | 'Aluminium';
+
+export type InclinometerReadingUnitType =
+  | 'raw_units'
+  | 'sin_theta'
+  | 'degrees'
+  | 'mm_per_m';
+
+export interface InclinometerInstallationData {
+  installationDate?: string;
+  boreholeDepth: number | null;
+  groundLevelMaod: number | null;
+  tocAboveGl: number | null;
+  casingBottomDepth: number | null;
+  /** Embedment length into competent/stable base stratum (m or ft) */
+  socketDepthM?: number | null;
+  casingOuterDiameterMm: number;
+  casingInnerDiameterMm?: number | null;
+  sectionLength: number;
+  couplingType: InclinometerCouplingType;
+  casingMaterial: InclinometerCasingMaterial;
+  /** Compass azimuth (0-359 deg clockwise from True/Grid North) of the A+ groove */
+  grooveAzimuthADeg: number;
+  aPlusDescription?: string;
+  coordinateMode?: CoordinateMode;
+  easting?: string;
+  northing?: string;
+  latitude?: string;
+  longitude?: string;
+  what3words?: string;
+  strata: StrataLayer[];
+  photos: CompressedPhoto[];
+  groutMix?: GroutMixConfig;
+  siteDiary?: SiteDiaryEntry[];
+  notes?: string;
+  updatedAt?: string;
+}
+
+export interface InclinometerProbeRow {
+  depthM: number;
+  a0: number;
+  a180: number;
+  b0: number;
+  b180: number;
+  tempC?: number | null;
+}
+
+export interface InclinometerAlertThreshold {
+  id: string;
+  label: string;
+  thresholdMm: number;
+  color: string;
+  enabled?: boolean;
+}
+
+export interface InclinometerManualSurvey {
+  id: string;
+  label: string;
+  timestamp: string;
+  operator?: string;
+  probeManufacturer?: 'RST' | 'Geokon' | 'Slope Indicator' | 'Sisgeo' | 'Generic';
+  probeSerialNumber?: string;
+  gaugeLengthM: number;
+  readingUnitType: InclinometerReadingUnitType;
+  /** Probe instrument constant K (e.g. 25000 for metric Digitilt/Geokon/RST raw units) */
+  probeScaleFactor: number;
+  /** QA/QC checksum flag threshold in raw units or mm depending on readingUnitType */
+  checksumTolerance?: number;
+  sourceFileName?: string;
+  notes?: string;
+  /** When false, this reading set is hidden from plots, comparisons, and exports */
+  visible?: boolean;
+  rows: InclinometerProbeRow[];
+}
+
+export interface IpiSensorNode {
+  id: string;
+  label: string;
+  sensorSerialNumber: string;
+  depthM: number;
+  gaugeLengthM: number;
+  busAddress?: string;
+  nodeSerialNumber: string;
+  nodeChannelNumber: string;
+  aAxisAzimuthDeg?: number;
+  /** Zero/baseline tilt in mm/m (1000 * sin(theta)) */
+  zeroTiltAMmPerM: number;
+  zeroTiltBMmPerM: number;
+  zeroTempC?: number | null;
+  notes?: string;
+}
+
+export interface IpiSensorReadingValue {
+  tiltAMmPerM: number | null;
+  tiltBMmPerM: number | null;
+  tempC?: number | null;
+}
+
+export interface IpiReadingEpoch {
+  id: string;
+  timestamp: string;
+  label?: string;
+  readingsBySensorId: Record<string, IpiSensorReadingValue>;
+  notes?: string;
+}
+
+export interface InclinometerIpiConfig {
+  enabled: boolean;
+  systemType: 'mems_bus' | 'mems_individual' | 'vw_ipi';
+  manufacturer?: string;
+  busProtocol?: 'RS-485 Modbus' | 'SDI-12' | 'Wireless Node' | 'VW Multiplexer';
+  /** Primary headworks / string node serial number */
+  nodeSerialNumber?: string;
+  /** Primary headworks / string node channel number (paired with nodeSerialNumber) */
+  nodeChannelNumber?: string;
+  nodeModel?: string;
+  nodeLocation?: string;
+  nodePowerType?: string;
+  nodeAntennaSignal?: string;
+  nodeInstalledDate?: string;
+  nodeNotes?: string;
+  gatewaySerialNumber: string;
+  loggerSerialNumber?: string;
+  samplingIntervalMin?: number;
+  suspensionDepthM?: number | null;
+  referenceFixity: 'bottom' | 'top';
+  warningDisplacementMm?: number;
+  actionDisplacementMm?: number;
+  sensors: IpiSensorNode[];
+  epochs: IpiReadingEpoch[];
+  baselineEpochId?: string;
+}
+
+export interface InclinometerBorehole {
+  id: string;
+  name: string;
+  location?: string;
+  createdAt: string;
+  updatedAt?: string;
+  installation: InclinometerInstallationData;
+  manualSurveys: InclinometerManualSurvey[];
+  baselineSurveyId?: string;
+  warningDisplacementMm?: number;
+  actionDisplacementMm?: number;
+  manualAlerts?: InclinometerAlertThreshold[];
+  showAlertLines?: boolean;
+  ipiConfig: InclinometerIpiConfig;
+}
+
+// ============================================================================
+// Strain Gauges (All Geotechnical & Structural Types, Photos & Drawings)
+// ============================================================================
+
+export type StrainGaugeType =
+  | 'arc_weldable_vw'
+  | 'spot_weldable_vw'
+  | 'embedment_vw'
+  | 'sister_bar_vw'
+  | 'surface_mount_vw'
+  | 'foil_resistance'
+  | 'fiber_optic_fbg';
+
+export type StrainGaugeOrientation =
+  | 'axial'
+  | 'hoop'
+  | 'bending_top'
+  | 'bending_bottom'
+  | 'rosette_0'
+  | 'rosette_45'
+  | 'rosette_90'
+  | 'shear';
+
+export type StrainSubstrateMaterial =
+  | 'structural_steel'
+  | 'reinforced_concrete'
+  | 'cast_iron'
+  | 'masonry'
+  | 'rock'
+  | 'custom';
+
+export interface StrainGaugeDrawing {
+  id: string;
+  title: string;
+  fileName: string;
+  dataUrl: string;
+  sizeKb: number;
+  uploadedAt: string;
+  notes?: string;
+}
+
+export interface StrainGaugeReading {
+  id: string;
+  timestamp: string;
+  operator?: string;
+  rawFrequencyHz?: number | null;
+  rawDigits?: number | null;
+  rawBridgeMvPerV?: number | null;
+  rawWavelengthNm?: number | null;
+  directMicrostrain?: number | null;
+  temperatureC: number | null;
+  thermistorOhms?: number | null;
+  notes?: string;
+}
+
+export type StrainGaugeSketchKind =
+  | 'mounting_detail'
+  | 'pile_cage_profile'
+  | 'dwall_cage_profile'
+  | 'steel_prop_section'
+  | 'concrete_slab_section'
+  | 'sheet_pile_profile';
+
+export interface StrainGaugeSketchPlacement {
+  sketchKind: StrainGaugeSketchKind;
+  slotId?: string;
+  slotLabel?: string;
+  depthOrStationM?: number | null;
+  cageDiameterOrWidthMm?: number | null;
+  cageDepthOrLengthM?: number | null;
+  notes?: string;
+}
+
+export interface StrainGaugeRecord {
+  id: string;
+  gaugeId: string;
+  gaugeType: StrainGaugeType;
+  manufacturer: string;
+  model: string;
+  serialNumber: string;
+  structuralElement: string;
+  location: string;
+  installationDate: string;
+  orientation: StrainGaugeOrientation;
+  substrateMaterial: StrainSubstrateMaterial;
+  gaugeLengthMm: number;
+  rebarDiameterMm?: number | null;
+  bridgeConfig?: 'quarter' | 'half' | 'full';
+  resistanceOhms?: 120 | 350 | 1000;
+  /** VW: Gauge Factor G (ue/digit); Foil: GF (~2.0); FBG: sensitivity (pm/ue ~1.2) */
+  gaugeFactor: number;
+  /** VW batch factor B (~0.95-1.05); 1.0 for Foil/FBG */
+  batchFactor: number;
+  /** Thermal expansion coefficient of gauge element (ppm/degC, e.g. 12.2 for VW steel wire) */
+  thermalCoeffGauge: number;
+  /** Thermal expansion coefficient of host structure (ppm/degC, e.g. 12.2 steel, 10.4 concrete) */
+  thermalCoeffSubstrate: number;
+  /** Young's modulus E (GPa) for optional stress conversion (sigma = E * epsilon) */
+  youngsModulusGpa: number | null;
+  zeroFrequencyHz?: number | null;
+  zeroDigits?: number | null;
+  zeroWavelengthNm?: number | null;
+  zeroTempC: number | null;
+  certificateFileName?: string;
+  certificateNumber?: string;
+  calibrationDate?: string;
+  nodeSerialNumber: string;
+  nodeChannelNumber: string;
+  gatewaySerialNumber: string;
+  cableLengthM?: number | null;
+  warningMicrostrain?: number | null;
+  actionMicrostrain?: number | null;
+  installationChecklist: Record<string, boolean>;
+  sketchPlacement?: StrainGaugeSketchPlacement;
+  coordinateMode?: CoordinateMode;
+  easting?: string;
+  northing?: string;
+  latitude?: string;
+  longitude?: string;
+  elevationMaod?: number | null;
+  readings: StrainGaugeReading[];
+  photos: CompressedPhoto[];
+  drawings: StrainGaugeDrawing[];
+  notes?: string;
+  updatedAt?: string;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -630,6 +1078,10 @@ export interface Project {
   tellTaleCrackMeters?: TellTaleCrackMeter[];
   levellingData?: LevellingProjectData;
   survey3dData?: ProjectSurvey3dData;
+  dcpTests?: DcpTestRecord[];
+  tunnelData?: TunnelMonitoringProjectData;
+  inclinometers?: InclinometerBorehole[];
+  strainGauges?: StrainGaugeRecord[];
 }
 
 export interface AppDatabase {
@@ -649,13 +1101,19 @@ export interface PointDelta {
 }
 
 export type AppSection =
+  | 'sensor_register'
+  | 'materials'
   | 'installation'
   | 'vwp'
+  | 'inclinometers'
+  | 'strain_gauges'
   | 'readings'
   | 'ipx'
   | 'crack_meters'
   | 'manual_monitoring'
+  | 'dcp_cbr'
   | 'shift_report'
+  | 'project_reports'
   | 'reports'
   | 'backup'
   | 'changelog';
@@ -664,6 +1122,6 @@ export type InstallationSubView = 'schematic' | 'grout' | 'diary';
 
 export type CrackMeterSubView = 'tell_tale';
 
-export type ManualMonitoringSubView = 'levelling' | 'surveys_3d';
+export type ManualMonitoringSubView = 'levelling' | 'surveys_3d' | 'tunnel_monitoring';
 
 export type AppView = 'readings' | 'profile' | 'graphs' | 'import';

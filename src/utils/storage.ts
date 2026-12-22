@@ -49,6 +49,21 @@ function normalizeProjects(projects: Project[]): Project[] {
             : [],
         }
       : undefined,
+    dcpTests: Array.isArray(p.dcpTests) ? p.dcpTests : [],
+    inclinometers: Array.isArray(p.inclinometers) ? p.inclinometers : [],
+    strainGauges: Array.isArray(p.strainGauges) ? p.strainGauges : [],
+    tunnelData: p.tunnelData
+      ? {
+          ...p.tunnelData,
+          tunnels: Array.isArray(p.tunnelData.tunnels) ? p.tunnelData.tunnels : [],
+          sections: Array.isArray(p.tunnelData.sections) ? p.tunnelData.sections : [],
+          instruments: Array.isArray(p.tunnelData.instruments)
+            ? p.tunnelData.instruments
+            : [],
+          epochs: Array.isArray(p.tunnelData.epochs) ? p.tunnelData.epochs : [],
+          alerts: Array.isArray(p.tunnelData.alerts) ? p.tunnelData.alerts : [],
+        }
+      : undefined,
     boreholes: (p.boreholes || []).map((bh) => ({
       ...bh,
       readings: (bh.readings || []).map(normalizeReading),
@@ -173,6 +188,7 @@ export function createStarterVwpBoreholes(): Borehole[] {
             },
             referenceBaseMode: 'bucket',
             nodeSerialNumber: 'LT-NODE-0419',
+            nodeChannelNumber: 'CH1',
             gatewaySerialNumber: 'GW-RACK-0082',
             notes: 'Sensor verified stable prior to headworks cover installation',
           },
@@ -293,6 +309,7 @@ export function createStarterVwpBoreholes(): Borehole[] {
             },
             referenceBaseMode: 'bucket',
             nodeSerialNumber: 'LT-NODE-0501',
+            nodeChannelNumber: 'CH1',
             gatewaySerialNumber: 'GW-RACK-0082',
           },
           {
@@ -330,6 +347,7 @@ export function createStarterVwpBoreholes(): Borehole[] {
             },
             referenceBaseMode: 'bucket',
             nodeSerialNumber: 'LT-NODE-0502',
+            nodeChannelNumber: 'CH2',
             gatewaySerialNumber: 'GW-RACK-0082',
           },
         ],
@@ -752,6 +770,113 @@ export function mergeDatabases(
           cur3d.structureLines = curLines;
         }
       }
+    }
+
+    if (Array.isArray(incProj.dcpTests) && incProj.dcpTests.length > 0) {
+      const curDcp = existingProj.dcpTests ?? [];
+      const existingIds = new Set(curDcp.map((d) => d.id));
+      for (const incTest of incProj.dcpTests) {
+        if (!existingIds.has(incTest.id)) {
+          curDcp.push(structuredClone(incTest));
+          existingIds.add(incTest.id);
+        }
+      }
+      existingProj.dcpTests = curDcp;
+    }
+
+    if (incProj.tunnelData) {
+      if (!existingProj.tunnelData) {
+        existingProj.tunnelData = structuredClone(incProj.tunnelData);
+      } else {
+        const curTun = existingProj.tunnelData;
+        const incTun = incProj.tunnelData;
+        const tIds = new Set(curTun.tunnels.map((t) => t.id));
+        for (const t of incTun.tunnels) {
+          if (!tIds.has(t.id)) {
+            curTun.tunnels.push(structuredClone(t));
+            tIds.add(t.id);
+          }
+        }
+        const sIds = new Set(curTun.sections.map((s) => s.id));
+        for (const s of incTun.sections) {
+          if (!sIds.has(s.id)) {
+            curTun.sections.push(structuredClone(s));
+            sIds.add(s.id);
+          }
+        }
+        const iKeys = new Set(
+          curTun.instruments.map((i) => i.pointId.trim().toLowerCase())
+        );
+        for (const inst of incTun.instruments) {
+          if (!iKeys.has(inst.pointId.trim().toLowerCase())) {
+            curTun.instruments.push(structuredClone(inst));
+            iKeys.add(inst.pointId.trim().toLowerCase());
+          }
+        }
+        const eIds = new Set(curTun.epochs.map((e) => e.id));
+        for (const ep of incTun.epochs) {
+          if (!eIds.has(ep.id)) {
+            curTun.epochs.push(structuredClone(ep));
+            eIds.add(ep.id);
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(incProj.inclinometers) && incProj.inclinometers.length > 0) {
+      const curIncs = existingProj.inclinometers ?? [];
+      for (const incBh of incProj.inclinometers) {
+        const match =
+          curIncs.find((b) => b.id === incBh.id) ||
+          curIncs.find(
+            (b) => b.name.trim().toLowerCase() === incBh.name.trim().toLowerCase()
+          );
+        if (!match) {
+          curIncs.push(structuredClone(incBh));
+        } else {
+          const sIds = new Set(match.manualSurveys.map((s) => s.id));
+          for (const s of incBh.manualSurveys) {
+            if (!sIds.has(s.id)) {
+              match.manualSurveys.push(structuredClone(s));
+            }
+          }
+          const eIds = new Set((match.ipiConfig?.epochs ?? []).map((e) => e.id));
+          for (const ep of incBh.ipiConfig?.epochs ?? []) {
+            if (!eIds.has(ep.id)) {
+              match.ipiConfig.epochs.push(structuredClone(ep));
+            }
+          }
+        }
+      }
+      existingProj.inclinometers = curIncs;
+    }
+
+    if (Array.isArray(incProj.strainGauges) && incProj.strainGauges.length > 0) {
+      const curSgs = existingProj.strainGauges ?? [];
+      for (const incSg of incProj.strainGauges) {
+        const match =
+          curSgs.find((g) => g.id === incSg.id) ||
+          curSgs.find(
+            (g) => g.gaugeId.trim().toLowerCase() === incSg.gaugeId.trim().toLowerCase()
+          );
+        if (!match) {
+          curSgs.push(structuredClone(incSg));
+        } else {
+          const rIds = new Set(match.readings.map((r) => r.id));
+          for (const r of incSg.readings) {
+            if (!rIds.has(r.id)) match.readings.push(structuredClone(r));
+          }
+          const pIds = new Set(match.photos.map((p) => p.id));
+          for (const p of incSg.photos) {
+            if (!pIds.has(p.id)) match.photos.push(structuredClone(p));
+          }
+          const dIds = new Set(match.drawings.map((d) => d.id));
+          for (const d of incSg.drawings) {
+            if (!dIds.has(d.id)) match.drawings.push(structuredClone(d));
+          }
+        }
+      }
+      existingProj.strainGauges = curSgs;
     }
   }
 

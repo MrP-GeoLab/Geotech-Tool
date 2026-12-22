@@ -17,6 +17,7 @@ import {
   Plus,
   Radio,
   RotateCcw,
+  ScanLine,
   Trash2,
   X,
   ZoomIn,
@@ -57,6 +58,11 @@ import {
   thermistorOhmsToCelsius,
   toLocalDateTimeInputValue,
 } from '../utils/calculations';
+import {
+  StrataBlock3DModal,
+  StrataBlockMarker,
+  StrataBlockZone,
+} from './StrataBlock3DModal';
 import { exportVwpInstallationToExcel } from '../utils/excel';
 import { compressImageFile } from '../utils/photoCompression';
 import {
@@ -76,6 +82,7 @@ import { AutoResizeTextarea } from './AutoResizeTextarea';
 import { CameraCaptureModal } from './CameraCaptureModal';
 import { DecimalInput } from './DecimalInput';
 import { MagExGroutDiaryPanel } from './MagExGroutDiaryPanel';
+import { VwReaderScanModal, VwReaderScanResult } from './VwReaderScanModal';
 
 interface VwpInstallationViewProps {
   project: Project;
@@ -88,6 +95,8 @@ interface VwpInstallationViewProps {
     updatedBoreholeName?: string
   ) => void;
   onNotify: (message: string) => void;
+  focusSensorId?: string | null;
+  focusNonce?: number;
 }
 
 const STRATA_COLORS = [
@@ -133,6 +142,7 @@ export function createEmptyVwpSensor(index: number): VwpSensorEntry {
     installedReading: { hz: null, digits: null },
     referenceBaseMode: 'bucket',
     nodeSerialNumber: '',
+    nodeChannelNumber: '',
     gatewaySerialNumber: '',
   };
 }
@@ -299,6 +309,8 @@ interface ReadingPairBoxProps {
   point: VwpReadingPoint;
   accentClass?: string;
   onChange: (next: VwpReadingPoint) => void;
+  onAttachPhoto?: (dataUrl: string, sizeKb: number, caption: string) => void;
+  onNotify?: (message: string) => void;
 }
 
 function ReadingPairBox({
@@ -307,7 +319,10 @@ function ReadingPairBox({
   point,
   accentClass = 'border-slate-200 bg-slate-50/70',
   onChange,
+  onAttachPhoto,
+  onNotify,
 }: ReadingPairBoxProps) {
+  const [scanOpen, setScanOpen] = useState(false);
   const tempUnit = point.thermistorInputUnit ?? 'C';
   const [hzDraft, setHzDraft] = useState(() =>
     point.hz !== null && point.hz !== undefined ? String(point.hz) : ''
@@ -350,11 +365,67 @@ function ReadingPairBox({
     editingField,
   ]);
 
+  const handleApplyScan = (res: VwReaderScanResult) => {
+    const nextDigits =
+      res.digits !== null
+        ? res.digits
+        : res.frequencyHz !== null
+          ? hzToDigits(res.frequencyHz)
+          : point.digits;
+    const nextHz =
+      res.frequencyHz !== null
+        ? res.frequencyHz
+        : res.digits !== null
+          ? digitsToHz(res.digits)
+          : point.hz;
+
+    let nextTempUnit = point.thermistorInputUnit ?? 'C';
+    let nextTempC = point.temperatureC;
+    let nextOhms = point.thermistorOhms;
+
+    if (res.thermistorOhms !== null && (tempUnit === 'ohms' || res.temperatureC === null)) {
+      nextTempUnit = 'ohms';
+      nextOhms = res.thermistorOhms;
+      nextTempC = res.temperatureC ?? thermistorOhmsToCelsius(res.thermistorOhms);
+    } else if (res.temperatureC !== null) {
+      nextTempUnit = 'C';
+      nextTempC = res.temperatureC;
+      nextOhms = res.thermistorOhms ?? null;
+    }
+
+    setEditingField(null);
+    onChange({
+      ...point,
+      digits: nextDigits ?? null,
+      hz: nextHz ?? null,
+      temperatureC: nextTempC ?? null,
+      thermistorOhms: nextOhms ?? null,
+      thermistorInputUnit: nextTempUnit,
+      timestamp: point.timestamp || toLocalDateTimeInputValue(),
+    });
+
+    if (res.attachPhoto && res.photoDataUrl && onAttachPhoto) {
+      onAttachPhoto(res.photoDataUrl, res.photoSizeKb, `VW Reader – ${title}`);
+    }
+    onNotify?.(`Applied scanned readings to ${title}. Edit any field if needed.`);
+  };
+
   return (
     <div className={`rounded-lg border p-3.5 space-y-3 ${accentClass}`}>
-      <div>
-        <div className="text-sm font-semibold text-slate-900">{title}</div>
-        <div className="text-xs text-slate-500">{subtitle}</div>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-sm font-semibold text-slate-900">{title}</div>
+          <div className="text-xs text-slate-500">{subtitle}</div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setScanOpen(true)}
+          className="shrink-0 min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-white px-2.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-50"
+          title={`Scan VW reader photo for ${title}`}
+        >
+          <ScanLine className="w-3.5 h-3.5" />
+          <span>Scan Photo</span>
+        </button>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -574,6 +645,15 @@ function ReadingPairBox({
           )}
         </div>
       </div>
+
+      <VwReaderScanModal
+        isOpen={scanOpen}
+        onClose={() => setScanOpen(false)}
+        title={`Scan VW Reader — ${title}`}
+        subtitle="Take or upload a photo of the VW reader display to fill Digits (B units), Hz, and Temperature. All values stay editable."
+        allowAttachPhoto={Boolean(onAttachPhoto)}
+        onApply={handleApplyScan}
+      />
     </div>
   );
 }
@@ -585,6 +665,8 @@ export function VwpInstallationView({
   onSelectSubTab,
   onSaveVwpInstallation,
   onNotify,
+  focusSensorId,
+  focusNonce,
 }: VwpInstallationViewProps) {
   const unit = project.unit;
   const elevLabel = unit === 'm' ? 'mAOD' : 'ftAOD';
@@ -598,11 +680,32 @@ export function VwpInstallationView({
   dataRef.current = data;
   const [lightboxPhoto, setLightboxPhoto] = useState<CompressedPhoto | null>(null);
   const [isCameraOpen, setIsCameraOpen] = useState(false);
+  const [is3dStrataOpen, setIs3dStrataOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [pdfParseStatus, setPdfParseStatus] = useState<
     Record<string, { loading: boolean; message?: string; isError?: boolean }>
   >({});
   const [expandedSnippets, setExpandedSnippets] = useState<Record<string, boolean>>({});
+  const [highlightedSensorId, setHighlightedSensorId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!focusSensorId) return;
+    if (!dataRef.current.sensors.some((s) => s.id === focusSensorId)) return;
+    setHighlightedSensorId(focusSensorId);
+    const scrollTimer = window.setTimeout(() => {
+      const el = document.getElementById(`vwp-sensor-${focusSensorId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 120);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedSensorId((cur) => (cur === focusSensorId ? null : cur));
+    }, 2800);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [focusSensorId, focusNonce]);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const { zoom, setZoom, resetZoom, viewportRef } = usePinchZoom(true);
@@ -1431,8 +1534,15 @@ export function VwpInstallationView({
     const snStr = s.calibration.serialNumber
       ? `S/N ${s.calibration.serialNumber}`
       : 'No S/N';
+    const nodeLabel = s.nodeSerialNumber
+      ? `Node: ${s.nodeSerialNumber}${
+          s.nodeChannelNumber?.trim() ? ` (Ch ${s.nodeChannelNumber.trim()})` : ''
+        }`
+      : s.nodeChannelNumber?.trim()
+        ? `Ch: ${s.nodeChannelNumber.trim()}`
+        : '';
     const nodeGwParts = [
-      s.nodeSerialNumber ? `Node: ${s.nodeSerialNumber}` : '',
+      nodeLabel,
       s.gatewaySerialNumber ? `GW: ${s.gatewaySerialNumber}` : '',
     ].filter(Boolean);
 
@@ -1785,6 +1895,7 @@ export function VwpInstallationView({
         equivKpa:
           calc.equivalentKpa !== null ? `${calc.equivalentKpa.toFixed(2)} kPa` : '-',
         nodeSerial: s.nodeSerialNumber || '-',
+        nodeChannel: s.nodeChannelNumber?.trim() || '-',
         gatewaySerial: s.gatewaySerialNumber || '-',
         notes: s.notes,
       };
@@ -2888,7 +2999,12 @@ export function VwpInstallationView({
                 return (
                   <div
                     key={sensor.id}
-                    className="rounded-xl border border-slate-200 bg-slate-50/40 p-4 sm:p-5 space-y-4"
+                    id={`vwp-sensor-${sensor.id}`}
+                    className={`rounded-xl border p-4 sm:p-5 space-y-4 transition-all ${
+                      highlightedSensorId === sensor.id
+                        ? 'border-sky-500 bg-sky-50/40 ring-2 ring-sky-400/70'
+                        : 'border-slate-200 bg-slate-50/40'
+                    }`}
                   >
                     {/* Sensor Title & Depth */}
                     <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3">
@@ -3694,13 +3810,13 @@ export function VwpInstallationView({
                       })()}
                     </div>
 
-                    {/* Telemetry Hardware: Node & Gateway Serial Numbers */}
+                    {/* Telemetry Hardware: Node, Channel & Gateway Serial Numbers */}
                     <div className="rounded-lg border border-slate-200 bg-white p-3.5 sm:p-4 space-y-2.5">
                       <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                         <Radio className="w-4 h-4 text-sky-700" aria-hidden="true" />
-                        <span>Installation Logger / Telemetry Serial Numbers</span>
+                        <span>Installation Logger / Telemetry Serials &amp; Channel</span>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <label className="block text-xs sm:text-sm font-medium text-slate-700 mb-1">
                             Node Serial Number
@@ -3715,6 +3831,23 @@ export function VwpInstallationView({
                               }))
                             }
                             placeholder="e.g. LT-NODE-0419"
+                            className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-base sm:text-sm font-mono font-semibold text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs sm:text-sm font-medium text-slate-700 mb-1">
+                            Channel Number
+                          </label>
+                          <input
+                            type="text"
+                            value={sensor.nodeChannelNumber ?? ''}
+                            onChange={(e) =>
+                              updateSensor(sensor.id, (cur) => ({
+                                ...cur,
+                                nodeChannelNumber: e.target.value,
+                              }))
+                            }
+                            placeholder="e.g. CH1"
                             className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-base sm:text-sm font-mono font-semibold text-slate-900"
                           />
                         </div>
@@ -3750,6 +3883,23 @@ export function VwpInstallationView({
                             airBaseReading: nextPt,
                           }))
                         }
+                        onAttachPhoto={(dataUrl, sizeKb, caption) => {
+                          const cur = dataRef.current;
+                          persist({
+                            ...cur,
+                            photos: [
+                              ...cur.photos,
+                              {
+                                id: crypto.randomUUID(),
+                                dataUrl,
+                                sizeKb,
+                                caption: `${sensor.label} ${caption}`,
+                                takenAt: new Date().toISOString(),
+                              },
+                            ],
+                          });
+                        }}
+                        onNotify={onNotify}
                       />
                       <ReadingPairBox
                         title="Bucket Base Reading"
@@ -3761,6 +3911,23 @@ export function VwpInstallationView({
                             bucketBaseReading: nextPt,
                           }))
                         }
+                        onAttachPhoto={(dataUrl, sizeKb, caption) => {
+                          const cur = dataRef.current;
+                          persist({
+                            ...cur,
+                            photos: [
+                              ...cur.photos,
+                              {
+                                id: crypto.randomUUID(),
+                                dataUrl,
+                                sizeKb,
+                                caption: `${sensor.label} ${caption}`,
+                                takenAt: new Date().toISOString(),
+                              },
+                            ],
+                          });
+                        }}
+                        onNotify={onNotify}
                       />
                       <ReadingPairBox
                         title="Installed Reading"
@@ -3773,6 +3940,23 @@ export function VwpInstallationView({
                             installedReading: nextPt,
                           }))
                         }
+                        onAttachPhoto={(dataUrl, sizeKb, caption) => {
+                          const cur = dataRef.current;
+                          persist({
+                            ...cur,
+                            photos: [
+                              ...cur.photos,
+                              {
+                                id: crypto.randomUUID(),
+                                dataUrl,
+                                sizeKb,
+                                caption: `${sensor.label} ${caption}`,
+                                takenAt: new Date().toISOString(),
+                              },
+                            ],
+                          });
+                        }}
+                        onNotify={onNotify}
                       />
                     </div>
 
@@ -3845,8 +4029,11 @@ export function VwpInstallationView({
                               : '—'}
                           </div>
                           <div className="text-[11px] font-mono text-slate-500">
-                            {sensor.nodeSerialNumber || 'No Node'} /{' '}
-                            {sensor.gatewaySerialNumber || 'No GW'}
+                            {sensor.nodeSerialNumber || 'No Node'}
+                            {sensor.nodeChannelNumber?.trim()
+                              ? ` (${sensor.nodeChannelNumber.trim()})`
+                              : ''}{' '}
+                            / {sensor.gatewaySerialNumber || 'No GW'}
                           </div>
                         </div>
                       </div>
@@ -4014,32 +4201,42 @@ export function VwpInstallationView({
               <h2 className="text-base font-semibold text-slate-900">
                 3. Geological Strata Log ({data.strata.length})
               </h2>
-              <button
-                type="button"
-                onClick={() => {
-                  const lastTo =
-                    data.strata.length > 0
-                      ? data.strata[data.strata.length - 1].toDepth
-                      : 0;
-                  const newLayer: StrataLayer = {
-                    id: crypto.randomUUID(),
-                    fromDepth: lastTo,
-                    toDepth: Math.max(
-                      lastTo + 3,
-                      effectiveBoreholeDepth ?? lastTo + 3
-                    ),
-                    description: 'Clay / Sand Strata',
-                    color:
-                      STRATA_COLORS[data.strata.length % STRATA_COLORS.length]
-                        .color,
-                  };
-                  persist({ ...data, strata: [...data.strata, newLayer] });
-                }}
-                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"
-              >
-                <Plus className="w-4 h-4" aria-hidden="true" />
-                <span>Add Stratum</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIs3dStrataOpen(true)}
+                  className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-sky-600 bg-sky-50 px-3 text-sm font-semibold text-sky-900 hover:bg-sky-100"
+                >
+                  <Layers className="w-4 h-4 text-sky-700" aria-hidden="true" />
+                  <span>3D Strata View</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const lastTo =
+                      data.strata.length > 0
+                        ? data.strata[data.strata.length - 1].toDepth
+                        : 0;
+                    const newLayer: StrataLayer = {
+                      id: crypto.randomUUID(),
+                      fromDepth: lastTo,
+                      toDepth: Math.max(
+                        lastTo + 3,
+                        effectiveBoreholeDepth ?? lastTo + 3
+                      ),
+                      description: 'Clay / Sand Strata',
+                      color:
+                        STRATA_COLORS[data.strata.length % STRATA_COLORS.length]
+                          .color,
+                    };
+                    persist({ ...data, strata: [...data.strata, newLayer] });
+                  }}
+                  className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  <span>Add Stratum</span>
+                </button>
+              </div>
             </div>
 
             {data.strata.length === 0 ? (
@@ -4490,6 +4687,80 @@ export function VwpInstallationView({
             />
           </div>
         </div>
+      )}
+
+      {is3dStrataOpen && (
+        <StrataBlock3DModal
+          open={is3dStrataOpen}
+          onClose={() => setIs3dStrataOpen(false)}
+          title={borehole.name}
+          projectName={project.name}
+          boreholeType="vwp"
+          unit={unit}
+          boreholeDepth={effectiveBoreholeDepth}
+          casingBottomDepth={data.casingBottomDepth ?? effectiveBoreholeDepth}
+          tocStickup={data.tocAboveGl}
+          groundLevelMaod={glVal}
+          boreholeDiameterMm={data.groutMix?.boreholeDiameterMm ?? null}
+          casingOuterDiameterMm={data.groutMix?.casingOuterDiameterMm ?? null}
+          strata={data.strata}
+          markers={data.sensors.reduce<StrataBlockMarker[]>((acc, s) => {
+            if (typeof s.tipDepthBgl === 'number' && Number.isFinite(s.tipDepthBgl)) {
+              acc.push({
+                id: s.id,
+                label: s.label,
+                depth: s.tipDepthBgl,
+                kind: 'vwp_tip',
+              });
+            }
+            return acc;
+          }, [])}
+          zones={data.sensors.reduce<StrataBlockZone[]>((acc, s) => {
+            if (s.installationType === 'sand_filter') {
+              if (
+                typeof s.sandFromDepth === 'number' &&
+                typeof s.sandToDepth === 'number' &&
+                s.sandToDepth > s.sandFromDepth
+              ) {
+                acc.push({
+                  id: `${s.id}-sand`,
+                  fromDepth: s.sandFromDepth,
+                  toDepth: s.sandToDepth,
+                  kind: 'sand',
+                  label: `${s.label} Sand Filter`,
+                });
+              }
+              if (
+                s.bentoniteAboveEnabled &&
+                typeof s.bentoniteAboveFromDepth === 'number' &&
+                typeof s.bentoniteAboveToDepth === 'number' &&
+                s.bentoniteAboveToDepth > s.bentoniteAboveFromDepth
+              ) {
+                acc.push({
+                  id: `${s.id}-bento-top`,
+                  fromDepth: s.bentoniteAboveFromDepth,
+                  toDepth: s.bentoniteAboveToDepth,
+                  kind: 'bentonite',
+                });
+              }
+              if (
+                s.bentoniteBelowEnabled &&
+                typeof s.bentoniteBelowFromDepth === 'number' &&
+                typeof s.bentoniteBelowToDepth === 'number' &&
+                s.bentoniteBelowToDepth > s.bentoniteBelowFromDepth
+              ) {
+                acc.push({
+                  id: `${s.id}-bento-bot`,
+                  fromDepth: s.bentoniteBelowFromDepth,
+                  toDepth: s.bentoniteBelowToDepth,
+                  kind: 'bentonite',
+                });
+              }
+            }
+            return acc;
+          }, [])}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

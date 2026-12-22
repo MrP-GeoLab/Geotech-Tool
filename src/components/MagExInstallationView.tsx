@@ -55,6 +55,10 @@ import {
 } from '../utils/schematicExport';
 import { parseInstallationVoiceCommand } from '../utils/voiceParser';
 import {
+  StrataBlock3DModal,
+  StrataBlockMarker,
+} from './StrataBlock3DModal';
+import {
   MAX_SCHEMATIC_ZOOM,
   MIN_SCHEMATIC_ZOOM,
   usePinchZoom,
@@ -62,28 +66,11 @@ import {
 import { AutoResizeTextarea } from './AutoResizeTextarea';
 import { CameraCaptureModal } from './CameraCaptureModal';
 import { MagExGroutDiaryPanel } from './MagExGroutDiaryPanel';
-
-interface SpeechRecognitionEventLike {
-  resultIndex: number;
-  results: {
-    length: number;
-    [index: number]: {
-      isFinal: boolean;
-      [altIndex: number]: { transcript: string };
-    };
-  };
-}
-
-interface SpeechRecognitionLike {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
+import {
+  createVoiceSession,
+  openAndroidAppSettings,
+  VoiceSessionController,
+} from '../utils/nativeSpeech';
 
 interface MagExInstallationViewProps {
   project: Project;
@@ -279,6 +266,7 @@ export function MagExInstallationView({
   );
   const [lightboxPhoto, setLightboxPhoto] = useState<CompressedPhoto | null>(null);
   const [isCameraOpen, setIsCameraOpen] = useState(false);
+  const [is3dStrataOpen, setIs3dStrataOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [showAllElevationCols, setShowAllElevationCols] = useState(false);
   const [installationDateError, setInstallationDateError] = useState<string | null>(
@@ -289,9 +277,10 @@ export function MagExInstallationView({
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceCanOpenSettings, setVoiceCanOpenSettings] = useState(false);
   const [lastVoiceMsg, setLastVoiceMsg] = useState<string | null>(null);
   const [commandInput, setCommandInput] = useState('');
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const voiceSessionRef = useRef<VoiceSessionController | null>(null);
   const isListeningRef = useRef(false);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -321,11 +310,7 @@ export function MagExInstallationView({
   useEffect(() => {
     return () => {
       isListeningRef.current = false;
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
+      void voiceSessionRef.current?.stop();
     };
   }, []);
 
@@ -673,73 +658,37 @@ export function MagExInstallationView({
     }
   };
 
+  const applyVoiceCommandRef = useRef(applyVoiceCommand);
+  applyVoiceCommandRef.current = applyVoiceCommand;
+
   const startListening = async () => {
-    const win = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecognitionLike;
-      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-    };
-    const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!Ctor) {
-      setVoiceError(
-        'Speech recognition is unavailable here. Use the typed command box.'
-      );
-      return;
-    }
     setVoiceError(null);
+    setVoiceCanOpenSettings(false);
 
-    if (navigator.mediaDevices?.getUserMedia) {
-      try {
-        const s = await navigator.mediaDevices.getUserMedia({ audio: true });
-        s.getTracks().forEach((t) => t.stop());
-      } catch {
-        setVoiceError('Microphone permission denied.');
-        return;
-      }
+    if (!voiceSessionRef.current) {
+      voiceSessionRef.current = createVoiceSession({
+        lang: 'en-US',
+        interimResults: false,
+        continuous: true,
+        onFinal: (text) => applyVoiceCommandRef.current(text),
+        onListeningChange: (listening) => {
+          isListeningRef.current = listening;
+          setIsListening(listening);
+        },
+        onError: (err) => {
+          setVoiceError(err.message);
+          setVoiceCanOpenSettings(Boolean(err.canOpenSettings));
+        },
+      });
     }
 
-    const rec = new Ctor();
-    rec.continuous = true;
-    rec.interimResults = false;
-    rec.lang = 'en-US';
-    rec.onresult = (ev) => {
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        if (ev.results[i].isFinal) {
-          applyVoiceCommand(ev.results[i][0]?.transcript || '');
-        }
-      }
-    };
-    rec.onerror = (ev) => {
-      if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
-        setVoiceError(`Voice error: ${ev.error}`);
-      }
-    };
-    rec.onend = () => {
-      if (isListeningRef.current) {
-        try {
-          rec.start();
-        } catch {
-          isListeningRef.current = false;
-          setIsListening(false);
-        }
-      }
-    };
-    recognitionRef.current = rec;
-    isListeningRef.current = true;
-    setIsListening(true);
-    rec.start();
+    await voiceSessionRef.current.start();
   };
 
   const stopListening = () => {
     isListeningRef.current = false;
     setIsListening(false);
-    try {
-      if (recognitionRef.current) {
-        recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
-      }
-    } catch {
-      // ignore
-    }
+    void voiceSessionRef.current?.stop();
   };
 
   const handlePhotoUpload = async (files: FileList | null) => {
@@ -1381,7 +1330,30 @@ export function MagExInstallationView({
               <span className="font-mono">"M01 5.5"</span>,{' '}
               <span className="font-mono">"stop"</span>
             </p>
-            {voiceError && <p className="text-sm text-rose-700">{voiceError}</p>}
+            {voiceError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800 space-y-2">
+                <p>{voiceError}</p>
+                {voiceCanOpenSettings && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void openAndroidAppSettings()}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800"
+                    >
+                      <span>Open Android App Permissions</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void startListening()}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-50"
+                    >
+                      <Mic className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Retry Microphone</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             {lastVoiceMsg && (
               <p className="text-sm font-medium text-slate-900">{lastVoiceMsg}</p>
             )}
@@ -2118,31 +2090,41 @@ export function MagExInstallationView({
               Strata changes are drawn directly on the borehole installation schematic
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              const lastTo =
-                data.strata.length > 0
-                  ? data.strata[data.strata.length - 1].toDepth
-                  : 0;
-              const nextTo = roundPrecision(
-                Math.max(lastTo + 3, data.boreholeDepth ?? lastTo + 3),
-                2
-              );
-              const layer: StrataLayer = {
-                id: crypto.randomUUID(),
-                fromDepth: lastTo,
-                toDepth: nextTo,
-                description: 'New Stratum',
-                color: STRATA_COLORS[data.strata.length % STRATA_COLORS.length].color,
-              };
-              persist({ ...data, strata: [...data.strata, layer] });
-            }}
-            className="min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            <span>Add Stratum</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIs3dStrataOpen(true)}
+              className="min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-sky-600 bg-sky-50 px-3.5 py-2 text-sm font-semibold text-sky-900 hover:bg-sky-100"
+            >
+              <Layers className="w-4 h-4 text-sky-700" aria-hidden="true" />
+              <span>3D Strata View</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const lastTo =
+                  data.strata.length > 0
+                    ? data.strata[data.strata.length - 1].toDepth
+                    : 0;
+                const nextTo = roundPrecision(
+                  Math.max(lastTo + 3, data.boreholeDepth ?? lastTo + 3),
+                  2
+                );
+                const layer: StrataLayer = {
+                  id: crypto.randomUUID(),
+                  fromDepth: lastTo,
+                  toDepth: nextTo,
+                  description: 'New Stratum',
+                  color: STRATA_COLORS[data.strata.length % STRATA_COLORS.length].color,
+                };
+                persist({ ...data, strata: [...data.strata, layer] });
+              }}
+              className="min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>Add Stratum</span>
+            </button>
+          </div>
         </div>
 
         <div className="space-y-2.5">
@@ -2891,6 +2873,48 @@ export function MagExInstallationView({
             />
           </div>
         </div>
+      )}
+
+      {is3dStrataOpen && (
+        <StrataBlock3DModal
+          open={is3dStrataOpen}
+          onClose={() => setIs3dStrataOpen(false)}
+          title={borehole.name}
+          projectName={project.name}
+          boreholeType="magex"
+          unit={unit}
+          boreholeDepth={data.boreholeDepth}
+          casingBottomDepth={data.casingBottomDepth}
+          tocStickup={data.tocAboveGl}
+          groundLevelMaod={data.groundLevelMaod}
+          sectionLength={data.sectionLength}
+          boreholeDiameterMm={data.groutMix?.boreholeDiameterMm ?? null}
+          casingOuterDiameterMm={data.groutMix?.casingOuterDiameterMm ?? null}
+          strata={data.strata}
+          markers={(() => {
+            const list: StrataBlockMarker[] = [];
+            if (typeof data.datumDepthBgl === 'number' && Number.isFinite(data.datumDepthBgl)) {
+              list.push({
+                id: 'datum',
+                label: 'Datum',
+                depth: data.datumDepthBgl,
+                kind: 'datum',
+              });
+            }
+            for (const m of data.magnets) {
+              if (typeof m.depthBgl === 'number' && Number.isFinite(m.depthBgl)) {
+                list.push({
+                  id: m.id,
+                  label: m.label,
+                  depth: m.depthBgl,
+                  kind: 'magnet',
+                });
+              }
+            }
+            return list;
+          })()}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

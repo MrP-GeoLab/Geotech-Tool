@@ -8,6 +8,7 @@ import {
   MicOff,
   Plus,
   RotateCcw,
+  Settings,
   SkipForward,
   Trash2,
   Volume2,
@@ -29,28 +30,12 @@ import {
   MIN_SCHEMATIC_ZOOM,
   usePinchZoom,
 } from '../hooks/usePinchZoom';
-
-interface SpeechRecognitionEventLike {
-  resultIndex: number;
-  results: {
-    length: number;
-    [index: number]: {
-      isFinal: boolean;
-      [altIndex: number]: { transcript: string };
-    };
-  };
-}
-
-interface SpeechRecognitionLike {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
+import {
+  createVoiceSession,
+  isVoiceRecognitionSupported,
+  openAndroidAppSettings,
+  VoiceSessionController,
+} from '../utils/nativeSpeech';
 
 interface IpxInstallationViewProps {
   project: Project;
@@ -110,12 +95,13 @@ export function IpxInstallationView({
   const [isListening, setIsListening] = useState(false);
   const [speakFeedback, setSpeakFeedback] = useState(true);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceCanOpenSettings, setVoiceCanOpenSettings] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [lastVoiceMsg, setLastVoiceMsg] = useState<string | null>(null);
   const [commandInput, setCommandInput] = useState('');
   const [isExporting, setIsExporting] = useState(false);
 
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const voiceSessionRef = useRef<VoiceSessionController | null>(null);
   const isListeningRef = useRef(false);
   const speakFeedbackRef = useRef(true);
   speakFeedbackRef.current = speakFeedback;
@@ -136,11 +122,7 @@ export function IpxInstallationView({
   useEffect(() => {
     return () => {
       isListeningRef.current = false;
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
+      void voiceSessionRef.current?.stop();
     };
   }, []);
 
@@ -596,114 +578,44 @@ export function IpxInstallationView({
     }
   };
 
-  const getSpeechRecognitionConstructor = (): (new () => SpeechRecognitionLike) | null => {
-    if (typeof window === 'undefined') return null;
-    const win = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecognitionLike;
-      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-    };
-    return win.SpeechRecognition || win.webkitSpeechRecognition || null;
-  };
+  const applyVoiceCommandRef = useRef(applyVoiceCommand);
+  applyVoiceCommandRef.current = applyVoiceCommand;
 
-  const speechSupported = Boolean(getSpeechRecognitionConstructor());
+  const speechSupported = isVoiceRecognitionSupported();
 
   const startListening = async () => {
-    const Ctor = getSpeechRecognitionConstructor();
-    if (!Ctor) {
-      setVoiceError(
-        'Web Speech API is not supported in this browser/WebView. Use Chrome or type commands below.'
-      );
-      return;
-    }
     setVoiceError(null);
+    setVoiceCanOpenSettings(false);
 
-    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
-      try {
-        const s = await navigator.mediaDevices.getUserMedia({ audio: true });
-        s.getTracks().forEach((t) => t.stop());
-      } catch (err) {
-        const errName = err instanceof Error ? err.name : '';
-        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
-          setVoiceError(
-            'Microphone permission was denied. Enable Microphone in App Settings or use the command box below.'
-          );
-          return;
-        }
-      }
-    }
-
-    const rec = new Ctor();
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.lang = 'en-US';
-    rec.onresult = (ev) => {
-      let interim = '';
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const res = ev.results[i];
-        const text = res[0]?.transcript || '';
-        if (res.isFinal) {
+    if (!voiceSessionRef.current) {
+      voiceSessionRef.current = createVoiceSession({
+        lang: 'en-US',
+        interimResults: true,
+        continuous: true,
+        onInterim: (text) => setInterimTranscript(text),
+        onFinal: (text) => {
           setInterimTranscript('');
-          applyVoiceCommand(text);
-        } else {
-          interim += text;
-        }
-      }
-      if (interim) {
-        setInterimTranscript(interim);
-      }
-    };
-    rec.onerror = (ev) => {
-      if (ev.error === 'not-allowed') {
-        setVoiceError(
-          'Microphone permission was denied. Allow Microphone access in Settings or use the command box below.'
-        );
-        isListeningRef.current = false;
-        setIsListening(false);
-      } else if (ev.error === 'service-not-allowed') {
-        setVoiceError(
-          'Speech recognition service is blocked by this Android WebView. Use Chrome or type commands below.'
-        );
-        isListeningRef.current = false;
-        setIsListening(false);
-      } else if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
-        setVoiceError(`Voice recognition error: ${ev.error}`);
-      }
-    };
-    rec.onend = () => {
-      if (isListeningRef.current) {
-        try {
-          rec.start();
-        } catch {
-          isListeningRef.current = false;
-          setIsListening(false);
-        }
-      }
-    };
-    recognitionRef.current = rec;
-    isListeningRef.current = true;
-    setIsListening(true);
-    try {
-      rec.start();
-    } catch {
-      setVoiceError('Could not start microphone recognition.');
-      isListeningRef.current = false;
-      setIsListening(false);
+          applyVoiceCommandRef.current(text);
+        },
+        onListeningChange: (listening) => {
+          isListeningRef.current = listening;
+          setIsListening(listening);
+        },
+        onError: (err) => {
+          setVoiceError(err.message);
+          setVoiceCanOpenSettings(Boolean(err.canOpenSettings));
+        },
+      });
     }
+
+    await voiceSessionRef.current.start();
   };
 
   const stopListening = () => {
     isListeningRef.current = false;
     setIsListening(false);
     setInterimTranscript('');
-    try {
-      if (recognitionRef.current) {
-        recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
-        recognitionRef.current = null;
-      }
-    } catch {
-      // ignore
-    }
+    void voiceSessionRef.current?.stop();
   };
 
   const datumMetrics = getMetrics(data.datumTop, data.datumBottom, unit);
@@ -916,18 +828,20 @@ export function IpxInstallationView({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              stopListening();
-              persist({ ...data, completed: true });
-              onNotify('Finished IPX installation measurements');
-            }}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800 shrink-0"
-          >
-            <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Finish Sketch</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                stopListening();
+                persist({ ...data, completed: true });
+                onNotify('Finished IPX installation measurements');
+              }}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800 shrink-0"
+            >
+              <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Finish Sketch</span>
+            </button>
+          </div>
         </div>
 
         {/* Voice Dictation Console (aligned with MagEx Readings voice options) */}
@@ -983,9 +897,29 @@ export function IpxInstallationView({
           )}
 
           {voiceError && (
-            <p className="text-sm text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">
-              {voiceError}
-            </p>
+            <div className="text-sm text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5 space-y-2">
+              <p>{voiceError}</p>
+              {voiceCanOpenSettings && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void openAndroidAppSettings()}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800"
+                  >
+                    <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Open Android App Permissions</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void startListening()}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-50"
+                  >
+                    <Mic className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Retry Microphone</span>
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           {(interimTranscript || lastVoiceMsg) && (

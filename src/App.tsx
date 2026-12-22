@@ -12,7 +12,10 @@ import {
   AppView,
   Borehole,
   CrackMeterSubView,
+  DcpTestRecord,
   DeltaUnit,
+  InclinometerBorehole,
+  InclinometerSubView,
   InstallationSubView,
   IpxInstallationData,
   LevellingProjectData,
@@ -23,7 +26,9 @@ import {
   ReadingSession,
   ReadingUnit,
   ShiftReport,
+  StrainGaugeRecord,
   TellTaleCrackMeter,
+  TunnelMonitoringProjectData,
   VwpInstallationData,
 } from './types/extensometer';
 import {
@@ -64,20 +69,38 @@ import {
   VwpInstallationView,
 } from './components/VwpInstallationView';
 import { IpxInstallationView } from './components/IpxInstallationView';
+import { InclinometerView } from './components/InclinometerView';
+import { StrainGaugeView } from './components/StrainGaugeView';
 import { CrackMetersView } from './components/CrackMetersView';
 import { LevellingView } from './components/LevellingView';
 import { Survey3dView } from './components/Survey3dView';
+import { TunnelMonitoringView } from './components/TunnelMonitoringView';
+import { DcpCbrView } from './components/DcpCbrView';
 import { ShiftReportView } from './components/ShiftReportView';
+import { ProjectReportBuilderView } from './components/ProjectReportBuilderView';
 import { SavedReportsView } from './components/SavedReportsView';
+import {
+  SensorNavigationTarget,
+  SensorRegisterView,
+} from './components/SensorRegisterView';
+import { MaterialsFinderView } from './components/MaterialsFinderView';
 import { ChangelogView } from './components/ChangelogView';
 import { ExportFilenameModal } from './components/ExportFilenameModal';
 import { DesktopUpdateModal } from './components/DesktopUpdateModal';
 import { AndroidUpdateModal } from './components/AndroidUpdateModal';
 import { WorkspaceTabsSettingsModal } from './components/WorkspaceTabsSettingsModal';
+import {
+  GuideProvider,
+  SectionGuideButton,
+  SectionGuideModal,
+} from './components/SectionGuideModal';
+import { GuideTopicId } from './constants/sectionGuides';
 import { OfflineBanner, PWAInstallBanner } from './components/PWAInstallPanel';
+import { FirebaseProvider } from './contexts/FirebaseContext';
 import { setActiveExportContext } from './utils/fileExport';
 import { createDefaultLevellingData } from './utils/levellingUtils';
 import { createDefaultSurvey3dData } from './utils/survey3dUtils';
+import { createDefaultTunnelData } from './utils/tunnelUtils';
 import {
   WORKSPACE_TABS,
   getFirstVisibleSection,
@@ -143,11 +166,17 @@ export default function App() {
     useState<InstallationSubView>('schematic');
   const [activeVwpView, setActiveVwpView] =
     useState<InstallationSubView>('schematic');
+  const [activeInclinometerView, setActiveInclinometerView] =
+    useState<InclinometerSubView>('installation');
   const [activeCrackMeterView, setActiveCrackMeterView] =
     useState<CrackMeterSubView>('tell_tale');
   const [activeManualMonitoringView, setActiveManualMonitoringView] =
     useState<ManualMonitoringSubView>('levelling');
   const [activeView, setActiveView] = useState<AppView>('readings');
+  const [sensorFocus, setSensorFocus] = useState<{
+    id: string;
+    nonce: number;
+  } | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
@@ -180,6 +209,15 @@ export default function App() {
   const [androidUpdateModalOpen, setAndroidUpdateModalOpen] = useState(false);
   const [androidUpdateStatus, setAndroidUpdateStatus] =
     useState<AndroidUpdateStatus>(() => createInitialAndroidUpdateStatus());
+  const [guideState, setGuideState] = useState<{
+    open: boolean;
+    topicId: GuideTopicId;
+    subTopicId?: string;
+  }>({ open: false, topicId: 'readings', subTopicId: 'readings' });
+
+  const openGuide = (topicId: GuideTopicId, subTopicId?: string) => {
+    setGuideState({ open: true, topicId, subTopicId });
+  };
 
   const swipeStartRef = useRef<{
     x: number;
@@ -291,9 +329,15 @@ export default function App() {
       ? readingsBorehole
       : activeSection === 'ipx'
       ? ipxBorehole
-      : activeSection === 'crack_meters' ||
+      : activeSection === 'sensor_register' ||
+        activeSection === 'materials' ||
+        activeSection === 'inclinometers' ||
+        activeSection === 'strain_gauges' ||
+        activeSection === 'crack_meters' ||
         activeSection === 'manual_monitoring' ||
+        activeSection === 'dcp_cbr' ||
         activeSection === 'shift_report' ||
+        activeSection === 'project_reports' ||
         activeSection === 'reports' ||
         activeSection === 'backup' ||
         activeSection === 'changelog'
@@ -383,6 +427,13 @@ export default function App() {
     setEditingReading(null);
   };
 
+  const handleSelectInclinometerView = (view: InclinometerSubView) => {
+    setActiveSection('inclinometers');
+    setActiveInclinometerView(view);
+    setIsEntryOpen(false);
+    setEditingReading(null);
+  };
+
   const handleSelectCrackMeterView = (view: CrackMeterSubView) => {
     setActiveSection('crack_meters');
     setActiveCrackMeterView(view);
@@ -395,6 +446,34 @@ export default function App() {
     setActiveManualMonitoringView(view);
     setIsEntryOpen(false);
     setEditingReading(null);
+  };
+
+  const handleOpenSensorFromRegister = (target: SensorNavigationTarget) => {
+    const proj = database.projects.find((p) => p.id === target.projectId);
+    if (!proj) return;
+    setDatabase((prev) => ({
+      ...prev,
+      activeProjectId: proj.id,
+      activeBoreholeId:
+        target.boreholeId ??
+        (prev.activeProjectId === proj.id
+          ? prev.activeBoreholeId
+          : proj.boreholes[0]?.id ?? null),
+    }));
+    setActiveSection(target.section);
+    if (target.vwpSubView) setActiveVwpView(target.vwpSubView);
+    if (target.installationSubView)
+      setActiveInstallationView(target.installationSubView);
+    if (target.inclinometerSubView)
+      setActiveInclinometerView(target.inclinometerSubView);
+    if (target.readingsView) setActiveView(target.readingsView);
+    setIsEntryOpen(false);
+    setEditingReading(null);
+    if (target.itemId) {
+      setSensorFocus({ id: target.itemId, nonce: Date.now() });
+    } else {
+      setSensorFocus(null);
+    }
   };
 
   // Project CRUD
@@ -1256,6 +1335,126 @@ export default function App() {
     );
   };
 
+  // Manual Monitoring -> Tunnel Monitoring save & move handlers
+  const handleSaveTunnelData = (
+    projectId: string,
+    tunnelData: TunnelMonitoringProjectData
+  ) => {
+    setDatabase((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId ? { ...p, tunnelData } : p
+      ),
+    }));
+  };
+
+  const handleMoveTunnelData = (
+    fromProjectId: string,
+    toProjectId: string,
+    mode: 'replace' | 'merge'
+  ) => {
+    if (fromProjectId === toProjectId) return;
+    const targetProj = database.projects.find((p) => p.id === toProjectId);
+    if (!targetProj) return;
+
+    setDatabase((prev) => {
+      const srcProj = prev.projects.find((p) => p.id === fromProjectId);
+      const dstProj = prev.projects.find((p) => p.id === toProjectId);
+      if (!srcProj || !dstProj) return prev;
+
+      const srcData = srcProj.tunnelData ?? createDefaultTunnelData();
+      const dstData = dstProj.tunnelData ?? createDefaultTunnelData();
+
+      let nextTargetData: TunnelMonitoringProjectData;
+      if (mode === 'replace') {
+        nextTargetData = { ...srcData };
+      } else {
+        const existingTunnelIds = new Set(dstData.tunnels.map((t) => t.id));
+        const existingSectionIds = new Set(dstData.sections.map((s) => s.id));
+        const existingInstIds = new Set(dstData.instruments.map((i) => i.id));
+        const existingEpochIds = new Set(dstData.epochs.map((e) => e.id));
+        nextTargetData = {
+          ...dstData,
+          tunnels: [
+            ...dstData.tunnels,
+            ...srcData.tunnels.filter((t) => !existingTunnelIds.has(t.id)),
+          ],
+          sections: [
+            ...dstData.sections,
+            ...srcData.sections.filter((s) => !existingSectionIds.has(s.id)),
+          ],
+          instruments: [
+            ...dstData.instruments,
+            ...srcData.instruments.filter((i) => !existingInstIds.has(i.id)),
+          ],
+          epochs: [
+            ...dstData.epochs,
+            ...srcData.epochs.filter((e) => !existingEpochIds.has(e.id)),
+          ],
+        };
+      }
+
+      const updatedProjects = prev.projects.map((p) => {
+        if (p.id === fromProjectId) {
+          return { ...p, tunnelData: createDefaultTunnelData() };
+        }
+        if (p.id === toProjectId) {
+          return { ...p, tunnelData: nextTargetData };
+        }
+        return p;
+      });
+
+      return {
+        ...prev,
+        projects: updatedProjects,
+        activeProjectId: toProjectId,
+        activeBoreholeId: dstProj.boreholes[0]?.id ?? null,
+      };
+    });
+
+    showToast(
+      mode === 'merge'
+        ? `Merged tunnel data into "${targetProj.name}"`
+        : `Moved tunnel data to "${targetProj.name}"`
+    );
+  };
+
+  // DCP-to-CBR save handler
+  const handleSaveDcpTests = (projectId: string, dcpTests: DcpTestRecord[]) => {
+    setDatabase((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId ? { ...p, dcpTests } : p
+      ),
+    }));
+  };
+
+  // Inclinometers save handler
+  const handleSaveInclinometers = (
+    projectId: string,
+    inclinometers: InclinometerBorehole[]
+  ) => {
+    setDatabase((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId ? { ...p, inclinometers } : p
+      ),
+    }));
+  };
+
+  // Strain Gauges save handler
+  const handleSaveStrainGauges = (
+    projectId: string,
+    strainGauges: StrainGaugeRecord[]
+  ) => {
+    setDatabase((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId ? { ...p, strainGauges } : p
+      ),
+    }));
+  };
+
   // Move Shift Report between projects
   const handleMoveShiftReport = (
     report: ShiftReport,
@@ -1684,12 +1883,52 @@ export default function App() {
       ? getBoreholeStats(readingsBorehole, activeProject.unit)
       : null;
 
+  const activeGuideTarget: { topicId: GuideTopicId; subTopicId?: string } =
+    activeSection === 'sensor_register'
+      ? { topicId: 'sensor_register' }
+      : activeSection === 'materials'
+      ? { topicId: 'materials' }
+      : activeSection === 'vwp'
+      ? { topicId: 'vwp', subTopicId: activeVwpView }
+      : activeSection === 'installation'
+      ? { topicId: 'installation', subTopicId: activeInstallationView }
+      : activeSection === 'readings'
+      ? { topicId: 'readings', subTopicId: activeView }
+      : activeSection === 'ipx'
+      ? { topicId: 'ipx' }
+      : activeSection === 'inclinometers'
+      ? { topicId: 'inclinometers', subTopicId: activeInclinometerView }
+      : activeSection === 'strain_gauges'
+      ? { topicId: 'strain_gauges' }
+      : activeSection === 'crack_meters'
+      ? { topicId: 'crack_meters' }
+      : activeSection === 'manual_monitoring'
+      ? activeManualMonitoringView === 'surveys_3d'
+        ? { topicId: 'surveys_3d' }
+        : activeManualMonitoringView === 'tunnel_monitoring'
+        ? { topicId: 'tunnel_monitoring' }
+        : { topicId: 'levelling' }
+      : activeSection === 'dcp_cbr'
+      ? { topicId: 'dcp_cbr' }
+      : activeSection === 'shift_report'
+      ? { topicId: 'shift_report' }
+      : activeSection === 'project_reports'
+      ? { topicId: 'project_reports' }
+      : activeSection === 'reports'
+      ? { topicId: 'reports' }
+      : activeSection === 'backup'
+      ? { topicId: 'backup' }
+      : { topicId: 'changelog' };
+
   return (
+    <FirebaseProvider projects={database.projects}>
+    <GuideProvider value={{ openGuide }}>
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       <Header
         activeSection={activeSection}
         activeView={activeView}
         activeManualMonitoringView={activeManualMonitoringView}
+        activeInclinometerView={activeInclinometerView}
         isSidebarOpen={isSidebarOpen}
         onToggleSidebar={() => setIsSidebarOpen((v) => !v)}
         hiddenSections={hiddenSections}
@@ -1710,12 +1949,14 @@ export default function App() {
           activeSection={activeSection}
           activeInstallationView={activeInstallationView}
           activeVwpView={activeVwpView}
+          activeInclinometerView={activeInclinometerView}
           activeCrackMeterView={activeCrackMeterView}
           activeManualMonitoringView={activeManualMonitoringView}
           activeView={activeView}
           onSelectSection={handleSelectSection}
           onSelectInstallationView={handleSelectInstallationView}
           onSelectVwpView={handleSelectVwpView}
+          onSelectInclinometerView={handleSelectInclinometerView}
           onSelectCrackMeterView={handleSelectCrackMeterView}
           onSelectManualMonitoringView={handleSelectManualMonitoringView}
           onSelectView={handleSelectView}
@@ -1733,6 +1974,10 @@ export default function App() {
           onLoadStarterVwpRecords={handleLoadStarterVwpRecords}
           hiddenSections={hiddenSections}
           onOpenTabSettings={() => setTabSettingsOpen(true)}
+          onOpenUserGuide={() =>
+            openGuide(activeGuideTarget.topicId, activeGuideTarget.subTopicId)
+          }
+          onNotify={showToast}
         />
 
         <main
@@ -1804,24 +2049,32 @@ export default function App() {
                 <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
               </button>
 
-              {(activeSection === 'changelog' ||
-                activeSection === 'reports' ||
-                activeSection === 'backup') && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleSelectSection(
-                      getFirstVisibleSection(
-                        hiddenSections,
-                        !readingsBorehole && vwpBorehole ? 'vwp' : 'readings'
+              <div className="flex flex-wrap items-center gap-2">
+                <SectionGuideButton
+                  topicId={activeGuideTarget.topicId}
+                  subTopicId={activeGuideTarget.subTopicId}
+                  label="Section Guide"
+                />
+
+                {(activeSection === 'changelog' ||
+                  activeSection === 'reports' ||
+                  activeSection === 'backup') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSelectSection(
+                        getFirstVisibleSection(
+                          hiddenSections,
+                          !readingsBorehole && vwpBorehole ? 'vwp' : 'readings'
+                        )
                       )
-                    )
-                  }
-                  className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-semibold text-sky-700 hover:bg-slate-50"
-                >
-                  Back to Workspace
-                </button>
-              )}
+                    }
+                    className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-semibold text-sky-700 hover:bg-slate-50"
+                  >
+                    Back to Workspace
+                  </button>
+                )}
+              </div>
             </div>
 
             {activeSection === 'readings' && (
@@ -1867,8 +2120,55 @@ export default function App() {
             </div>
           )}
 
+          {/* Installed Sensors Register (Cross-Project) */}
+          {activeSection === 'sensor_register' && (
+            <SensorRegisterView
+              projects={database.projects}
+              activeProjectId={activeProject?.id ?? null}
+              onOpenSensor={handleOpenSensorFromRegister}
+              onNotify={showToast}
+            />
+          )}
+
+          {/* Materials & Verified Suppliers Finder */}
+          {activeSection === 'materials' && (
+            <MaterialsFinderView
+              activeProjectName={activeProject?.name ?? null}
+              onNotify={showToast}
+            />
+          )}
+
           {/* Changelog */}
           {activeSection === 'changelog' && <ChangelogView />}
+
+          {/* Project Report Builder */}
+          {activeSection === 'project_reports' && (
+            activeProject ? (
+              <ProjectReportBuilderView
+                project={activeProject}
+                onNotify={showToast}
+              />
+            ) : (
+              <div className="rounded-xl border border-slate-200 bg-white p-8 sm:p-10 text-center">
+                <h1 className="text-lg font-bold text-slate-900">
+                  Select or create a project
+                </h1>
+                <p className="mt-2 text-sm sm:text-base text-slate-600 max-w-md mx-auto">
+                  Open Menu &amp; Projects to choose a project before generating
+                  weekly, monthly, or post-survey deliverable reports.
+                </p>
+                <div className="mt-5">
+                  <button
+                    type="button"
+                    onClick={() => setIsSidebarOpen(true)}
+                    className="min-h-[44px] rounded-xl bg-sky-600 px-5 text-sm font-semibold text-white hover:bg-sky-700"
+                  >
+                    Open Menu &amp; Projects
+                  </button>
+                </div>
+              </div>
+            )
+          )}
 
           {/* Saved Reports Archive (IndexedDB) */}
           {activeSection === 'reports' && (
@@ -1931,6 +2231,76 @@ export default function App() {
             </>
           )}
 
+          {/* Inclinometers (Installation, Manual Probe CSV & IPI Automation) */}
+          {activeSection === 'inclinometers' && (
+            <>
+              {!activeProject ? (
+                <div className="rounded-xl border border-slate-200 bg-white p-8 sm:p-10 text-center">
+                  <h1 className="text-lg font-bold text-slate-900">
+                    Select or create a project
+                  </h1>
+                  <p className="mt-2 text-sm sm:text-base text-slate-600 max-w-md mx-auto">
+                    Open Menu &amp; Projects to select or create a project for Inclinometer installations, grout logs, manual probe CSV surveys, and IPI automation strings.
+                  </p>
+                  <div className="mt-5">
+                    <button
+                      type="button"
+                      onClick={() => setIsSidebarOpen(true)}
+                      className="min-h-[44px] rounded-xl bg-sky-600 px-5 text-sm font-semibold text-white hover:bg-sky-700"
+                    >
+                      Open Menu &amp; Projects
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <InclinometerView
+                  key={`inc-${activeProject.id}`}
+                  project={activeProject}
+                  activeSubView={activeInclinometerView}
+                  onSelectSubView={setActiveInclinometerView}
+                  onSaveInclinometers={handleSaveInclinometers}
+                  onNotify={showToast}
+                  focusBoreholeId={sensorFocus?.id ?? null}
+                  focusNonce={sensorFocus?.nonce ?? 0}
+                />
+              )}
+            </>
+          )}
+
+          {/* Strain Gauges (All 7 Types, Schematics, Photos & Drawings) */}
+          {activeSection === 'strain_gauges' && (
+            <>
+              {!activeProject ? (
+                <div className="rounded-xl border border-slate-200 bg-white p-8 sm:p-10 text-center">
+                  <h1 className="text-lg font-bold text-slate-900">
+                    Select or create a project
+                  </h1>
+                  <p className="mt-2 text-sm sm:text-base text-slate-600 max-w-md mx-auto">
+                    Open Menu &amp; Projects to select or create a project for Strain Gauge installations, technical drawings, site photos, and microstrain logs.
+                  </p>
+                  <div className="mt-5">
+                    <button
+                      type="button"
+                      onClick={() => setIsSidebarOpen(true)}
+                      className="min-h-[44px] rounded-xl bg-sky-600 px-5 text-sm font-semibold text-white hover:bg-sky-700"
+                    >
+                      Open Menu &amp; Projects
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <StrainGaugeView
+                  key={`sg-${activeProject.id}`}
+                  project={activeProject}
+                  onSaveStrainGauges={handleSaveStrainGauges}
+                  onNotify={showToast}
+                  focusGaugeId={sensorFocus?.id ?? null}
+                  focusNonce={sensorFocus?.nonce ?? 0}
+                />
+              )}
+            </>
+          )}
+
           {/* Crack Meters (Tell Tale Cracks) */}
           {activeSection === 'crack_meters' && (
             <>
@@ -1960,6 +2330,8 @@ export default function App() {
                   onSelectSubView={setActiveCrackMeterView}
                   onUpdateProjectCrackMeters={handleUpdateProjectCrackMeters}
                   onShowToast={showToast}
+                  focusMeterId={sensorFocus?.id ?? null}
+                  focusNonce={sensorFocus?.nonce ?? 0}
                 />
               )}
             </>
@@ -1999,6 +2371,18 @@ export default function App() {
                   onMoveSurvey3dData={handleMoveSurvey3dData}
                   onNotify={showToast}
                 />
+              ) : activeManualMonitoringView === 'tunnel_monitoring' ? (
+                <TunnelMonitoringView
+                  key={`tunnel-${activeProject.id}`}
+                  project={activeProject}
+                  projects={database.projects}
+                  onSelectProject={handleSelectProject}
+                  onCreateProject={handleCreateProject}
+                  onDeleteProject={handleDeleteProject}
+                  onSaveTunnelData={handleSaveTunnelData}
+                  onMoveTunnelData={handleMoveTunnelData}
+                  onNotify={showToast}
+                />
               ) : (
                 <LevellingView
                   key={`levelling-${activeProject.id}`}
@@ -2009,6 +2393,42 @@ export default function App() {
                   onDeleteProject={handleDeleteProject}
                   onSaveLevellingData={handleSaveLevellingData}
                   onMoveLevellingData={handleMoveLevellingData}
+                  onNotify={showToast}
+                />
+              )}
+            </>
+          )}
+
+          {/* DCP to CBR Converter */}
+          {activeSection === 'dcp_cbr' && (
+            <>
+              {!activeProject ? (
+                <div className="rounded-xl border border-slate-200 bg-white p-8 sm:p-10 text-center">
+                  <h1 className="text-lg font-bold text-slate-900">
+                    Select or create a project
+                  </h1>
+                  <p className="mt-2 text-sm sm:text-base text-slate-600 max-w-md mx-auto">
+                    Open Menu &amp; Projects to select or create a project for DCP-to-CBR logs, layer boundary detection, and engineering reports.
+                  </p>
+                  <div className="mt-5">
+                    <button
+                      type="button"
+                      onClick={() => setIsSidebarOpen(true)}
+                      className="min-h-[44px] rounded-xl bg-sky-600 px-5 text-sm font-semibold text-white hover:bg-sky-700"
+                    >
+                      Open Menu &amp; Projects
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <DcpCbrView
+                  key={`dcp-${activeProject.id}`}
+                  project={activeProject}
+                  projects={database.projects}
+                  onSelectProject={handleSelectProject}
+                  onCreateProject={handleCreateProject}
+                  onDeleteProject={handleDeleteProject}
+                  onSaveDcpTests={handleSaveDcpTests}
                   onNotify={showToast}
                 />
               )}
@@ -2281,6 +2701,8 @@ export default function App() {
                   onSelectSubTab={setActiveVwpView}
                   onSaveVwpInstallation={handleSaveVwpInstallation}
                   onNotify={showToast}
+                  focusSensorId={sensorFocus?.id ?? null}
+                  focusNonce={sensorFocus?.nonce ?? 0}
                 />
               )}
             </>
@@ -2563,6 +2985,17 @@ export default function App() {
         onCheckUpdates={handleCheckAndroidUpdates}
         onClose={() => setAndroidUpdateModalOpen(false)}
       />
+      <SectionGuideModal
+        isOpen={guideState.open}
+        topicId={guideState.topicId}
+        subTopicId={guideState.subTopicId}
+        onSelectTopic={(topicId, subTopicId) =>
+          setGuideState({ open: true, topicId, subTopicId })
+        }
+        onClose={() => setGuideState((prev) => ({ ...prev, open: false }))}
+      />
     </div>
+    </GuideProvider>
+    </FirebaseProvider>
   );
 }

@@ -5,7 +5,12 @@ import {
   Plus,
   RefreshCw,
 } from 'lucide-react';
-import { AppSection, AppView, ManualMonitoringSubView } from '../types/extensometer';
+import {
+  AppSection,
+  AppView,
+  InclinometerSubView,
+  ManualMonitoringSubView,
+} from '../types/extensometer';
 import { APP_VERSION } from '../constants/version';
 import { getFirstVisibleSection } from '../constants/workspaceTabs';
 import { DesktopUpdateStatus, isDesktopApp } from '../utils/desktopBridge';
@@ -15,6 +20,7 @@ interface HeaderProps {
   activeSection: AppSection;
   activeView: AppView;
   activeManualMonitoringView?: ManualMonitoringSubView;
+  activeInclinometerView?: InclinometerSubView;
   isSidebarOpen: boolean;
   onToggleSidebar: () => void;
   hiddenSections: Set<AppSection>;
@@ -29,13 +35,19 @@ interface HeaderProps {
 }
 
 const SECTION_LABELS: Record<AppSection, string> = {
+  sensor_register: 'Installed Sensors',
+  materials: 'Materials & Suppliers',
   installation: 'MagEx Installation',
   vwp: 'VWP Installation',
   readings: 'MagEx Readings',
   ipx: 'IPX Installation',
+  inclinometers: 'Inclinometers',
+  strain_gauges: 'Strain Gauges',
   crack_meters: 'Crack Meters',
   manual_monitoring: 'Manual Monitoring',
+  dcp_cbr: 'DCP to CBR',
   shift_report: 'Shift Report',
+  project_reports: 'Project Reports',
   reports: 'Saved Reports',
   backup: 'Backup & Sync',
   changelog: 'Changelog',
@@ -52,6 +64,7 @@ export function Header({
   activeSection,
   activeView,
   activeManualMonitoringView = 'levelling',
+  activeInclinometerView = 'installation',
   isSidebarOpen,
   onToggleSidebar,
   hiddenSections,
@@ -67,9 +80,21 @@ export function Header({
   const currentTabText =
     activeSection === 'readings'
       ? `${SECTION_LABELS.readings} · ${READINGS_SUBLABELS[activeView]}`
+      : activeSection === 'inclinometers'
+      ? `${SECTION_LABELS.inclinometers} · ${
+          activeInclinometerView === 'manual_surveys'
+            ? 'Manual Probe & CSV'
+            : activeInclinometerView === 'ipi_automation'
+            ? 'IPI Automation'
+            : 'Installation & Grout'
+        }`
       : activeSection === 'manual_monitoring'
       ? `${SECTION_LABELS.manual_monitoring} · ${
-          activeManualMonitoringView === 'surveys_3d' ? '3D Surveys' : 'Levelling'
+          activeManualMonitoringView === 'surveys_3d'
+            ? '3D Surveys'
+            : activeManualMonitoringView === 'tunnel_monitoring'
+            ? 'Tunnel Monitoring'
+            : 'Levelling'
         }`
       : SECTION_LABELS[activeSection];
 
@@ -211,10 +236,16 @@ export function Header({
             </button>
           )}
 
-          {activeSection !== 'vwp' &&
+          {activeSection !== 'sensor_register' &&
+            activeSection !== 'materials' &&
+            activeSection !== 'vwp' &&
+            activeSection !== 'inclinometers' &&
+            activeSection !== 'strain_gauges' &&
             activeSection !== 'crack_meters' &&
             activeSection !== 'manual_monitoring' &&
+            activeSection !== 'dcp_cbr' &&
             activeSection !== 'shift_report' &&
+            activeSection !== 'project_reports' &&
             activeSection !== 'reports' &&
             activeSection !== 'backup' &&
             activeSection !== 'changelog' && (

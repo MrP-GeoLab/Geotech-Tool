@@ -71,6 +71,9 @@ jobs:
             }
           "
 
+      - name: Verify Android plugin & export configuration
+        run: node scripts/check-android-deps.mjs
+
       - name: Install dependencies & build web dist
         env:
           VITE_GITHUB_REPO: ${{ github.repository }}
@@ -86,6 +89,9 @@ jobs:
             "appId": "com.magex.readings",
             "appName": "Geotechnical Installation Tool",
             "webDir": "dist",
+            "server": {
+              "androidScheme": "https"
+            },
             "android": {
               "allowMixedContent": true
             }
@@ -93,8 +99,15 @@ jobs:
           EOF
           fi
 
-          if [ ! -d node_modules/@capacitor/android ] || [ ! -d node_modules/@capacitor/filesystem ] || [ ! -d node_modules/@capacitor/share ]; then
-            npm install --no-save @capacitor/core@^8 @capacitor/android@^8 @capacitor/cli@^8 @capacitor/filesystem@^8 @capacitor/share@^8
+          CAP_MAJOR=$(node -e "const p=require('./package.json'); const v=(p.dependencies&&p.dependencies['@capacitor/core'])||'9'; console.log((v.match(/\d+/)||['9'])[0]);")
+          echo "Detected Capacitor major version: ${CAP_MAJOR}"
+
+          if [ ! -d node_modules/@capacitor/android ] || [ ! -d node_modules/@capacitor/cli ]; then
+            npm install --save-dev "@capacitor/android@^${CAP_MAJOR}" "@capacitor/cli@^${CAP_MAJOR}"
+          fi
+
+          if [ ! -d node_modules/@capacitor/filesystem ] || [ ! -d node_modules/@capacitor/share ] || [ ! -d node_modules/@capacitor/browser ]; then
+            npm install "@capacitor/filesystem@^${CAP_MAJOR}" "@capacitor/share@^${CAP_MAJOR}" "@capacitor/browser@^${CAP_MAJOR}"
           fi
 
           BOOTSTRAPPED_ANDROID="false"
@@ -105,6 +118,7 @@ jobs:
           else
             npx cap sync android
           fi
+          node scripts/configure-android.mjs
           echo "BOOTSTRAPPED_ANDROID=${BOOTSTRAPPED_ANDROID}" >> $GITHUB_ENV
 
       - name: Configure Android versionName, versionCode & icons
@@ -158,6 +172,9 @@ jobs:
             ./gradlew assembleDebug --no-daemon
             cp app/build/outputs/apk/debug/app-debug.apk "../release-android/Geotechnical-Installation-Tool-v${APP_SEMVER}.apk"
           fi
+
+      - name: Verify compiled APK contains all Capacitor plugins & permissions
+        run: node scripts/verify-android-apk.mjs "release-android/Geotechnical-Installation-Tool-v${APP_SEMVER}.apk"
 
       - name: Generate Android update metadata (android-latest.json)
         run: |

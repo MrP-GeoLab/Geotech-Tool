@@ -1,5 +1,13 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Browser } from '@capacitor/browser';
 import { APP_VERSION } from '../constants/version';
 import { isDesktopApp } from './desktopBridge';
+
+interface NativeUrlOpenerPlugin {
+  openExternalUrl: (options: { url: string }) => Promise<{ opened: boolean }>;
+}
+
+const NativeFileExportOpener = registerPlugin<NativeUrlOpenerPlugin>('NativeFileExport');
 
 export type AndroidUpdateState =
   | 'idle'
@@ -28,16 +36,6 @@ export interface AndroidUpdateStatus {
 export interface AndroidGithubRepoConfig {
   owner: string;
   repo: string;
-}
-
-interface CapacitorAndroidGlobal {
-  isNativePlatform?: () => boolean;
-  getPlatform?: () => string;
-  Plugins?: {
-    Browser?: {
-      open: (options: { url: string }) => Promise<void>;
-    };
-  };
 }
 
 interface GitHubReleaseAsset {
@@ -113,12 +111,8 @@ export function saveAndroidUpdateRepo(config: AndroidGithubRepoConfig): void {
 
 export function isAndroidApp(): boolean {
   if (typeof window === 'undefined' || isDesktopApp()) return false;
-  const cap = (window as { Capacitor?: CapacitorAndroidGlobal }).Capacitor;
-  if (!cap?.isNativePlatform?.()) return false;
-  if (typeof cap.getPlatform === 'function') {
-    return cap.getPlatform().toLowerCase() === 'android';
-  }
-  return /android/i.test(navigator.userAgent || '');
+  if (!Capacitor.isNativePlatform()) return false;
+  return Capacitor.getPlatform().toLowerCase() === 'android';
 }
 
 function normalizeVersionParts(raw: string): number[] {
@@ -274,13 +268,22 @@ export async function checkForAndroidUpdates(
 
 export async function openAndroidUpdateDownload(url: string): Promise<boolean> {
   if (!url) return false;
-  const cap = (window as { Capacitor?: CapacitorAndroidGlobal }).Capacitor;
-  if (cap?.Plugins?.Browser?.open) {
-    try {
-      await cap.Plugins.Browser.open({ url });
-      return true;
-    } catch {
-      // Fallback below
+  if (Capacitor.isNativePlatform()) {
+    if (Capacitor.isPluginAvailable('Browser')) {
+      try {
+        await Browser.open({ url });
+        return true;
+      } catch {
+        // Fallback to native external URL intent below
+      }
+    }
+    if (Capacitor.isPluginAvailable('NativeFileExport')) {
+      try {
+        const res = await NativeFileExportOpener.openExternalUrl({ url });
+        if (res?.opened) return true;
+      } catch {
+        // Fallback below
+      }
     }
   }
   try {

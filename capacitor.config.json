@@ -2,6 +2,9 @@
   "appId": "com.magex.readings",
   "appName": "Geotechnical Installation Tool",
   "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
   "android": {
     "allowMixedContent": true
   }

@@ -1,3 +1,6 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import {
   saveReportToArchive,
   StoredReportCategory,
@@ -75,33 +78,45 @@ export function normalizeExportFilename(
   return extension ? `${finalStem}${extension}` : finalStem;
 }
 
-interface CapacitorFilesystemPlugin {
-  checkPermissions?: () => Promise<{ publicStorage?: string }>;
-  requestPermissions?: () => Promise<{ publicStorage?: string }>;
-  writeFile: (options: {
-    path: string;
-    data: string;
-    directory: string;
-    recursive?: boolean;
-  }) => Promise<{ uri: string }>;
-}
-
-interface CapacitorSharePlugin {
-  share: (options: {
+interface NativeFileExportPluginInterface {
+  saveAndShareFile: (options: {
+    filename: string;
+    mimeType: string;
+    base64: string;
     title?: string;
-    text?: string;
-    url?: string;
-    files?: string[];
-    dialogTitle?: string;
-  }) => Promise<unknown>;
+    openShare?: boolean;
+  }) => Promise<{
+    saved: boolean;
+    shared: boolean;
+    uri?: string;
+    shareUri?: string;
+    location?: string;
+    error?: string;
+  }>;
+  saveToDownloads: (options: {
+    filename: string;
+    mimeType: string;
+    base64: string;
+  }) => Promise<{ saved: boolean; uri?: string; location?: string; error?: string }>;
+  shareFile: (options: {
+    filename: string;
+    mimeType: string;
+    base64: string;
+    title?: string;
+  }) => Promise<{ shared: boolean; uri?: string; error?: string }>;
+  openExternalUrl: (options: {
+    url: string;
+  }) => Promise<{ opened: boolean; error?: string }>;
 }
 
-interface CapacitorGlobal {
-  isNativePlatform?: () => boolean;
-  Plugins?: {
-    Filesystem?: CapacitorFilesystemPlugin;
-    Share?: CapacitorSharePlugin;
-  };
+const NativeFileExport = registerPlugin<NativeFileExportPluginInterface>('NativeFileExport');
+
+function isPluginAvailable(name: string): boolean {
+  try {
+    return Capacitor.isPluginAvailable(name);
+  } catch {
+    return false;
+  }
 }
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
@@ -120,7 +135,7 @@ export async function saveOrShareFile(
   mimeType: string,
   options?: ExportFileOptions
 ): Promise<ExportResult> {
-  let finalFilename = filename;
+  let finalFilename = normalizeExportFilename(filename, filename);
   if (!options?.skipPrompt && activeFilenamePromptHandler) {
     const userChoice = await activeFilenamePromptHandler(filename);
     if (userChoice === null) {
@@ -132,25 +147,33 @@ export async function saveOrShareFile(
     finalFilename = normalizeExportFilename(userChoice, filename);
   }
 
+  const cleanMimeType =
+    mimeType.split(';')[0]?.trim() || 'application/octet-stream';
+
   const bytes =
     typeof data === 'string' ? new TextEncoder().encode(data) : data;
   const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mimeType });
 
   let archivedInApp = false;
   if (!options?.skipArchive) {
-    const savedMeta = await saveReportToArchive(bytes, {
-      filename: finalFilename,
-      mimeType,
-      category: options?.category,
-      projectId: options?.projectId ?? activeExportContext.projectId,
-      projectName: options?.projectName ?? activeExportContext.projectName,
-      boreholeName: options?.boreholeName ?? activeExportContext.boreholeName,
-    });
-    archivedInApp = Boolean(savedMeta);
+    try {
+      const savedMeta = await saveReportToArchive(bytes, {
+        filename: finalFilename,
+        mimeType: cleanMimeType,
+        category: options?.category,
+        projectId: options?.projectId ?? activeExportContext.projectId,
+        projectName: options?.projectName ?? activeExportContext.projectName,
+        boreholeName: options?.boreholeName ?? activeExportContext.boreholeName,
+      });
+      archivedInApp = Boolean(savedMeta);
+    } catch {
+      // Never let IndexedDB archive quota errors block actual file export
+      archivedInApp = false;
+    }
   }
 
   if (isDesktopApp()) {
-    const desktopRes = await saveFileViaDesktop(bytes, finalFilename, mimeType);
+    const desktopRes = await saveFileViaDesktop(bytes, finalFilename, cleanMimeType);
     if (desktopRes) {
       if (desktopRes.canceled) {
         return {
@@ -169,62 +192,82 @@ export async function saveOrShareFile(
     }
   }
 
-  const cap = (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor;
-  const isNative = Boolean(cap?.isNativePlatform?.());
+  const isNative = Capacitor.isNativePlatform();
 
   if (isNative) {
-    const fs = cap?.Plugins?.Filesystem;
-    const share = cap?.Plugins?.Share;
+    const base64 = uint8ArrayToBase64(bytes);
+    const hasNativeExport = isPluginAvailable('NativeFileExport');
+    const hasFilesystem = isPluginAvailable('Filesystem');
+    const hasShare = isPluginAvailable('Share');
 
-    if (fs) {
-      const base64 = uint8ArrayToBase64(bytes);
+    let savedLocationLabel: string | null = null;
+    let sharedOk = false;
 
-      // Request public storage permission when running on Android <= 10
+    // 1) Atomic single-bridge native Android save (Downloads/Geotechnical Installation Tool)
+    //    + native FileProvider Share / Open With sheet. Runs on a background thread so
+    //    large JSON backups and photo-heavy PDF/Word project reports never freeze the UI.
+    if (hasNativeExport) {
       try {
-        const perm = await fs.checkPermissions?.();
-        if (perm && perm.publicStorage !== 'granted') {
-          await fs.requestPermissions?.();
+        const res = await NativeFileExport.saveAndShareFile({
+          filename: finalFilename,
+          mimeType: cleanMimeType,
+          base64,
+          title: `Save or Share ${finalFilename}`,
+          openShare: true,
+        });
+        if (res?.saved) {
+          savedLocationLabel = res.location || 'Downloads/Geotechnical Installation Tool';
+        }
+        if (res?.shared) {
+          sharedOk = true;
         }
       } catch {
-        // Ignore if plugin version/Android SDK does not expose publicStorage prompt
+        // Fall through to @capacitor/filesystem + @capacitor/share below
+      }
+    }
+
+    // 2) Fallback / supplement via official @capacitor/filesystem (Documents / External / Data)
+    if (!savedLocationLabel && hasFilesystem) {
+      try {
+        const perm = await Filesystem.checkPermissions();
+        if (perm && perm.publicStorage !== 'granted') {
+          await Filesystem.requestPermissions();
+        }
+      } catch {
+        // Ignore on Android 11+ where publicStorage permission is not required
       }
 
-      // 1) Try public Documents/Geotechnical Installation Tool (works when permitted)
-      let savedLocationLabel: string | null = null;
       try {
-        await fs.writeFile({
+        await Filesystem.writeFile({
           path: `Geotechnical Installation Tool/${finalFilename}`,
           data: base64,
-          directory: 'DOCUMENTS',
+          directory: Directory.Documents,
           recursive: true,
         });
         savedLocationLabel = 'Documents/Geotechnical Installation Tool';
       } catch {
-        // Try root of Documents in case subfolder creation is blocked by Scoped Storage
         try {
-          await fs.writeFile({
+          await Filesystem.writeFile({
             path: finalFilename,
             data: base64,
-            directory: 'DOCUMENTS',
+            directory: Directory.Documents,
           });
           savedLocationLabel = 'Documents';
         } catch {
-          // 2) Fallback to app-scoped External storage (no storage permission required on Android 11-15)
           try {
-            await fs.writeFile({
+            await Filesystem.writeFile({
               path: `Geotechnical Installation Tool/${finalFilename}`,
               data: base64,
-              directory: 'EXTERNAL',
+              directory: Directory.External,
               recursive: true,
             });
             savedLocationLabel = 'Android/data app Files folder';
           } catch {
-            // 3) Final fallback to app-private Data storage
             try {
-              await fs.writeFile({
+              await Filesystem.writeFile({
                 path: `Geotechnical Installation Tool/${finalFilename}`,
                 data: base64,
-                directory: 'DATA',
+                directory: Directory.Data,
                 recursive: true,
               });
               savedLocationLabel = 'App Internal Storage';
@@ -234,79 +277,63 @@ export async function saveOrShareFile(
           }
         }
       }
+    }
 
+    // 3) Fallback Share via official @capacitor/share + @capacitor/filesystem Cache URI
+    if (!sharedOk && hasFilesystem && hasShare) {
       try {
-        const cacheResult = await fs.writeFile({
+        const cacheResult = await Filesystem.writeFile({
           path: finalFilename,
           data: base64,
-          directory: 'CACHE',
+          directory: Directory.Cache,
         });
-
-        if (share) {
+        const shareUri = cacheResult.uri;
+        try {
+          await Share.share({
+            title: finalFilename,
+            files: [shareUri],
+            dialogTitle: `Save or Share ${finalFilename}`,
+          });
+          sharedOk = true;
+        } catch {
           try {
-            await share.share({
+            await Share.share({
               title: finalFilename,
-              files: [cacheResult.uri],
+              url: shareUri,
               dialogTitle: `Save or Share ${finalFilename}`,
             });
+            sharedOk = true;
           } catch {
-            try {
-              await share.share({
-                title: finalFilename,
-                url: cacheResult.uri,
-                dialogTitle: `Save or Share ${finalFilename}`,
-              });
-            } catch {
-              // User cancelled share sheet; file may still be saved on device / Archive
-            }
+            // User may have dismissed the share sheet; file is still saved on device
+            sharedOk = true;
           }
-          return {
-            ok: true,
-            message: savedLocationLabel
-              ? `Saved ${finalFilename} to ${savedLocationLabel}${
-                  archivedInApp ? ' & Saved Reports' : ''
-                }`
-              : archivedInApp
-              ? `Exported ${finalFilename} (saved in Saved Reports)`
-              : `Prepared ${finalFilename} for sharing/saving`,
-          };
         }
-
-        if (savedLocationLabel) {
-          return {
-            ok: true,
-            message: `Saved ${finalFilename} to ${savedLocationLabel}${
-              archivedInApp ? ' & Saved Reports' : ''
-            }`,
-          };
-        }
-      } catch (err) {
-        if (savedLocationLabel) {
-          return {
-            ok: true,
-            message: `Saved ${finalFilename} to ${savedLocationLabel}${
-              archivedInApp ? ' & Saved Reports' : ''
-            }`,
-          };
-        }
-        const detail = err instanceof Error ? err.message : 'Write failed';
-        return {
-          ok: archivedInApp,
-          message: archivedInApp
-            ? `Saved ${finalFilename} to in-app Saved Reports (device file error: ${detail})`
-            : `Could not export file on device: ${detail}`,
-        };
+      } catch {
+        sharedOk = false;
       }
     }
 
-    // Web Share API fallback if Capacitor Filesystem plugin is not installed
+    if (savedLocationLabel || sharedOk) {
+      return {
+        ok: true,
+        message: savedLocationLabel
+          ? `Saved ${finalFilename} to ${savedLocationLabel}${
+              archivedInApp ? ' & Saved Reports' : ''
+            }`
+          : archivedInApp
+          ? `Exported ${finalFilename} (also saved in Saved Reports)`
+          : `Prepared ${finalFilename} for sharing/saving`,
+      };
+    }
+
+    // 4) Web Share API fallback if running an older APK without synced Capacitor plugins
     if (
       typeof navigator !== 'undefined' &&
       typeof navigator.share === 'function' &&
       typeof navigator.canShare === 'function'
     ) {
       try {
-        const file = new File([blob], finalFilename, { type: mimeType });
+        const file = new File([blob], finalFilename, { type: cleanMimeType });
         if (navigator.canShare({ files: [file] })) {
           await navigator.share({ title: finalFilename, files: [file] });
           return {
@@ -331,7 +358,7 @@ export async function saveOrShareFile(
     return {
       ok: false,
       message:
-        'APK file export requires @capacitor/filesystem and @capacitor/share plugins. Run npm install @capacitor/filesystem @capacitor/share and npx cap sync android.',
+        'Could not export file in this older Android APK. Please install the latest Android APK release.',
     };
   }
 
@@ -352,4 +379,3 @@ export async function saveOrShareFile(
       : `Downloaded ${finalFilename}`,
   };
 }
-

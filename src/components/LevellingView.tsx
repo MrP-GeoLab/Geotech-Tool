@@ -65,6 +65,7 @@ import { BackgroundMapAlignerModal } from './BackgroundMapAlignerModal';
 import { Levelling3DViewer } from './Levelling3DViewer';
 import { LevellingGraphsView } from './LevellingGraphsView';
 import { LevellingSurveyRunPanel } from './LevellingSurveyRunPanel';
+import { SectionGuideButton } from './SectionGuideModal';
 
 interface LevellingViewProps {
   project: Project;
@@ -1003,6 +1004,8 @@ export function LevellingView({
         </div>
 
         <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2">
+          <SectionGuideButton topicId="levelling" subTopicId={activeTab} />
+
           <button
             type="button"
             onClick={() => coordInputRef.current?.click()}

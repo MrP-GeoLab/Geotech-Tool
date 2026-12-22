@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import {
   Archive,
+  BookOpen,
+  Download,
   FolderPlus,
+  Loader2,
   Plus,
   Trash2,
   Pencil,
@@ -14,12 +17,23 @@ import {
   ChevronRight,
   ChevronDown,
   Activity,
+  FileBarChart2,
   FileText,
   HardDriveDownload,
   Crosshair,
   Compass,
+  Gauge,
+  Layers,
   Settings2,
+  ShoppingCart,
+  TrendingUp,
+  Cpu,
 } from 'lucide-react';
+import { collectInstalledSensors } from './SensorRegisterView';
+import {
+  exportUserGuideToDocx,
+  exportUserGuideToPdf,
+} from '../utils/userGuideExport';
 import {
   listArchivedReports,
   subscribeReportsArchive,
@@ -29,6 +43,7 @@ import {
   AppView,
   Borehole,
   CrackMeterSubView,
+  InclinometerSubView,
   InstallationSubView,
   ManualMonitoringSubView,
   Project,
@@ -50,12 +65,14 @@ interface SidebarProps {
   activeSection: AppSection;
   activeInstallationView: InstallationSubView;
   activeVwpView: InstallationSubView;
+  activeInclinometerView: InclinometerSubView;
   activeCrackMeterView: CrackMeterSubView;
   activeManualMonitoringView: ManualMonitoringSubView;
   activeView: AppView;
   onSelectSection: (section: AppSection) => void;
   onSelectInstallationView: (view: InstallationSubView) => void;
   onSelectVwpView: (view: InstallationSubView) => void;
+  onSelectInclinometerView: (view: InclinometerSubView) => void;
   onSelectCrackMeterView: (view: CrackMeterSubView) => void;
   onSelectManualMonitoringView: (view: ManualMonitoringSubView) => void;
   onSelectView: (view: AppView) => void;
@@ -77,6 +94,8 @@ interface SidebarProps {
   onLoadStarterVwpRecords: () => void;
   hiddenSections: Set<AppSection>;
   onOpenTabSettings: () => void;
+  onOpenUserGuide?: () => void;
+  onNotify?: (message: string) => void;
 }
 
 export function Sidebar({
@@ -85,12 +104,14 @@ export function Sidebar({
   activeSection,
   activeInstallationView,
   activeVwpView,
+  activeInclinometerView,
   activeCrackMeterView,
   activeManualMonitoringView,
   activeView,
   onSelectSection,
   onSelectInstallationView,
   onSelectVwpView,
+  onSelectInclinometerView,
   onSelectCrackMeterView,
   onSelectManualMonitoringView,
   onSelectView,
@@ -108,6 +129,8 @@ export function Sidebar({
   onLoadStarterVwpRecords,
   hiddenSections,
   onOpenTabSettings,
+  onOpenUserGuide,
+  onNotify,
 }: SidebarProps) {
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
   const visibleBoreholes = activeProject
@@ -148,6 +171,7 @@ export function Sidebar({
   const [confirmDeleteProjId, setConfirmDeleteProjId] = useState<string | null>(null);
   const [confirmDeleteBhId, setConfirmDeleteBhId] = useState<string | null>(null);
   const [savedReportsCount, setSavedReportsCount] = useState<number>(0);
+  const [downloadingGuide, setDownloadingGuide] = useState<'pdf' | 'docx' | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -1003,6 +1027,99 @@ export function Sidebar({
             </button>
             )}
 
+            {!hiddenSections.has('inclinometers') && (
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectSection('inclinometers');
+                }}
+                className={`flex min-h-[48px] w-full items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left text-sm font-semibold transition-colors ${
+                  activeSection === 'inclinometers'
+                    ? 'border-sky-600 bg-sky-50 text-sky-950'
+                    : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                }`}
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  <TrendingUp
+                    className={`w-5 h-5 shrink-0 ${
+                      activeSection === 'inclinometers'
+                        ? 'text-sky-700'
+                        : 'text-slate-400'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">Inclinometers</span>
+                </span>
+                {(activeProject?.inclinometers?.length ?? 0) > 0 && (
+                  <span className="rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 text-xs font-mono font-semibold text-slate-700 shrink-0">
+                    {activeProject?.inclinometers?.length}
+                  </span>
+                )}
+              </button>
+
+              {activeSection === 'inclinometers' && (
+                <div className="ml-4 pl-3 border-l-2 border-slate-200 space-y-1 py-1">
+                  {(
+                    [
+                      { id: 'installation', label: 'Installation & Grout' },
+                      { id: 'manual_surveys', label: 'Manual Probe & CSV' },
+                      { id: 'ipi_automation', label: 'IPI Automation' },
+                    ] as const
+                  ).map((sub) => (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectInclinometerView(sub.id);
+                        closeOnMobile();
+                      }}
+                      className={`flex min-h-[44px] w-full items-center rounded-lg px-3 text-left text-sm transition-colors ${
+                        activeInclinometerView === sub.id
+                          ? 'bg-slate-100 font-semibold text-sky-800'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                      }`}
+                    >
+                      {sub.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            )}
+
+            {!hiddenSections.has('strain_gauges') && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectSection('strain_gauges');
+                closeOnMobile();
+              }}
+              className={`flex min-h-[48px] w-full items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left text-sm font-semibold transition-colors ${
+                activeSection === 'strain_gauges'
+                  ? 'border-sky-600 bg-sky-50 text-sky-950'
+                  : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+              }`}
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <Cpu
+                  className={`w-5 h-5 shrink-0 ${
+                    activeSection === 'strain_gauges'
+                      ? 'text-sky-700'
+                      : 'text-slate-400'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="truncate">Strain Gauges</span>
+              </span>
+              {(activeProject?.strainGauges?.length ?? 0) > 0 && (
+                <span className="rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 text-xs font-mono font-semibold text-slate-700 shrink-0">
+                  {activeProject?.strainGauges?.length}
+                </span>
+              )}
+            </button>
+            )}
+
             {!hiddenSections.has('crack_meters') && (
             <div className="space-y-1.5">
               <button
@@ -1102,9 +1219,46 @@ export function Sidebar({
                   >
                     3D Surveys
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectManualMonitoringView('tunnel_monitoring');
+                      closeOnMobile();
+                    }}
+                    className={`flex min-h-[44px] w-full items-center rounded-lg px-3 text-left text-sm transition-colors ${
+                      activeManualMonitoringView === 'tunnel_monitoring'
+                        ? 'bg-slate-100 font-semibold text-sky-800'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    }`}
+                  >
+                    Tunnel Monitoring
+                  </button>
                 </div>
               )}
             </div>
+            )}
+
+            {!hiddenSections.has('dcp_cbr') && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectSection('dcp_cbr');
+                closeOnMobile();
+              }}
+              className={`flex min-h-[48px] w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left text-sm font-semibold transition-colors ${
+                activeSection === 'dcp_cbr'
+                  ? 'border-sky-600 bg-sky-50 text-sky-950'
+                  : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+              }`}
+            >
+              <Gauge
+                className={`w-5 h-5 shrink-0 ${
+                  activeSection === 'dcp_cbr' ? 'text-sky-700' : 'text-slate-400'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="truncate">DCP to CBR</span>
+            </button>
             )}
 
             {!hiddenSections.has('shift_report') && (
@@ -1127,6 +1281,29 @@ export function Sidebar({
                 aria-hidden="true"
               />
               <span className="truncate">Shift Report</span>
+            </button>
+            )}
+
+            {!hiddenSections.has('project_reports') && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectSection('project_reports');
+                closeOnMobile();
+              }}
+              className={`flex min-h-[48px] w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left text-sm font-semibold transition-colors ${
+                activeSection === 'project_reports'
+                  ? 'border-sky-600 bg-sky-50 text-sky-950'
+                  : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+              }`}
+            >
+              <FileBarChart2
+                className={`w-5 h-5 shrink-0 ${
+                  activeSection === 'project_reports' ? 'text-sky-700' : 'text-slate-400'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="truncate">Project Reports</span>
             </button>
             )}
 
@@ -1157,6 +1334,61 @@ export function Sidebar({
                   {savedReportsCount}
                 </span>
               )}
+            </button>
+            )}
+
+            {!hiddenSections.has('sensor_register') && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectSection('sensor_register');
+                closeOnMobile();
+              }}
+              className={`flex min-h-[48px] w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left text-sm font-semibold transition-colors ${
+                activeSection === 'sensor_register'
+                  ? 'border-sky-600 bg-sky-50 text-sky-950'
+                  : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+              }`}
+            >
+              <Layers
+                className={`w-5 h-5 shrink-0 ${
+                  activeSection === 'sensor_register' ? 'text-sky-700' : 'text-slate-400'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="truncate flex-1">Installed Sensors</span>
+              <span
+                className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] font-bold ${
+                  activeSection === 'sensor_register'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {collectInstalledSensors(projects).length}
+              </span>
+            </button>
+            )}
+
+            {!hiddenSections.has('materials') && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectSection('materials');
+                closeOnMobile();
+              }}
+              className={`flex min-h-[48px] w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left text-sm font-semibold transition-colors ${
+                activeSection === 'materials'
+                  ? 'border-sky-600 bg-sky-50 text-sky-950'
+                  : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+              }`}
+            >
+              <ShoppingCart
+                className={`w-5 h-5 shrink-0 ${
+                  activeSection === 'materials' ? 'text-sky-700' : 'text-slate-400'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="truncate flex-1">Materials &amp; Suppliers</span>
             </button>
             )}
 
@@ -1205,6 +1437,79 @@ export function Sidebar({
               <span className="truncate">Changelog</span>
             </button>
             )}
+
+            {/* Complete User Guide Manual (Interactive + PDF & Word downloads) */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenUserGuide?.();
+                  closeOnMobile();
+                }}
+                className="flex w-full items-center gap-2.5 text-left group"
+              >
+                <BookOpen
+                  className="w-4 h-4 text-sky-700 shrink-0"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 group-hover:text-sky-700 truncate">
+                    App User Guide &amp; Manual
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    Open interactive guide or download offline copy
+                  </div>
+                </div>
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={downloadingGuide !== null}
+                  onClick={async () => {
+                    setDownloadingGuide('pdf');
+                    try {
+                      const res = await exportUserGuideToPdf();
+                      onNotify?.(res.message);
+                    } finally {
+                      setDownloadingGuide(null);
+                    }
+                  }}
+                  className="min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:bg-slate-400"
+                >
+                  {downloadingGuide === 'pdf' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>{downloadingGuide === 'pdf' ? 'PDF…' : 'PDF Guide'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={downloadingGuide !== null}
+                  onClick={async () => {
+                    setDownloadingGuide('docx');
+                    try {
+                      const res = await exportUserGuideToDocx();
+                      onNotify?.(res.message);
+                    } finally {
+                      setDownloadingGuide(null);
+                    }
+                  }}
+                  className="min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-sky-900 hover:bg-sky-50 disabled:opacity-50"
+                >
+                  {downloadingGuide === 'docx' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5 text-sky-700" aria-hidden="true" />
+                  )}
+                  <span>
+                    {downloadingGuide === 'docx' ? 'Word…' : 'Word (.docx)'}
+                  </span>
+                </button>
+              </div>
+            </div>
           </nav>
         </div>
       </aside>

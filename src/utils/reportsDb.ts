@@ -2,6 +2,8 @@ export type StoredReportCategory =
   | 'shift_report'
   | 'vwp_report'
   | 'magex_report'
+  | 'inclinometer_report'
+  | 'strain_gauge_report'
   | 'schematic'
   | 'graph'
   | 'excel'
@@ -39,8 +41,14 @@ export function inferReportCategory(
   if (lower.includes('graph') || lower.includes('displacement')) {
     return 'graph';
   }
-  if (lower.includes('schematic') || mimeType === 'image/png') {
+  if (lower.includes('schematic') || mimeType === 'image/png' || mimeType === 'image/svg+xml') {
     return 'schematic';
+  }
+  if (lower.includes('inclinometer')) {
+    return 'inclinometer_report';
+  }
+  if (lower.includes('strain_gauge') || lower.includes('strain gauge')) {
+    return 'strain_gauge_report';
   }
   if (lower.includes('vwp')) {
     return 'vwp_report';
@@ -50,7 +58,9 @@ export function inferReportCategory(
   }
   if (
     lower.endsWith('.xlsx') ||
-    mimeType.includes('spreadsheetml')
+    lower.endsWith('.csv') ||
+    mimeType.includes('spreadsheetml') ||
+    mimeType === 'text/csv'
   ) {
     return 'excel';
   }

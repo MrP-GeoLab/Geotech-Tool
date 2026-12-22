@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, RefreshCw, Upload, X, AlertCircle } from 'lucide-react';
+import { Camera, RefreshCw, Settings, Upload, X, AlertCircle } from 'lucide-react';
 import { compressCanvasToPhoto, compressImageFile } from '../utils/photoCompression';
+import { isAndroidApp } from '../utils/androidUpdater';
+import { openAndroidAppSettings } from '../utils/nativeSpeech';
 
 interface CameraCaptureModalProps {
   isOpen: boolean;
@@ -184,17 +186,29 @@ export function CameraCaptureModal({
                 <AlertCircle className="w-4 h-4 shrink-0 text-amber-700 mt-0.5" />
                 <p>{errorMessage}</p>
               </div>
-              <label className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer">
-                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Open System Camera / File Picker</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  className="sr-only"
-                  onChange={(e) => handleFallbackFile(e.target.files)}
-                />
-              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Open System Camera / File Picker</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="sr-only"
+                    onChange={(e) => handleFallbackFile(e.target.files)}
+                  />
+                </label>
+                {isAndroidApp() && (
+                  <button
+                    type="button"
+                    onClick={() => void openAndroidAppSettings()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                  >
+                    <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Open Android App Permissions</span>
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-slate-900 flex items-center justify-center">
