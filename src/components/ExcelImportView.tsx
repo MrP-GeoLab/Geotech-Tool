@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -75,6 +75,26 @@ export function ExcelImportView({
   const [targetBoreholeId, setTargetBoreholeId] = useState<string>('new');
   const [newBoreholeName, setNewBoreholeName] = useState('');
   const [importSuccessMsg, setImportSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const defaultProjId =
+      activeProjectId || (projects.length > 0 ? projects[0].id : 'new');
+    if (
+      drafts.length === 0 ||
+      (fallbackProjectId !== 'new' &&
+        !projects.some((p) => p.id === fallbackProjectId))
+    ) {
+      setFallbackProjectId(defaultProjId);
+    }
+    if (
+      drafts.length === 0 ||
+      (targetProjectId !== 'new' &&
+        !projects.some((p) => p.id === targetProjectId))
+    ) {
+      setTargetProjectId(defaultProjId);
+      setTargetBoreholeId('new');
+    }
+  }, [activeProjectId, projects, drafts.length, fallbackProjectId, targetProjectId]);
 
   const syncSingleSheetTarget = (draft: SheetDraft, fallbackName: string) => {
     const detectedProj = draft.projectName.trim();

@@ -219,6 +219,18 @@ export default function App() {
     setGuideState({ open: true, topicId, subTopicId });
   };
 
+  const lastBoreholeSectionRef = useRef<'readings' | 'installation' | 'ipx' | 'vwp'>('readings');
+  useEffect(() => {
+    if (
+      activeSection === 'readings' ||
+      activeSection === 'installation' ||
+      activeSection === 'ipx' ||
+      activeSection === 'vwp'
+    ) {
+      lastBoreholeSectionRef.current = activeSection;
+    }
+  }, [activeSection]);
+
   const swipeStartRef = useRef<{
     x: number;
     y: number;
@@ -402,6 +414,7 @@ export default function App() {
 
   const handleSelectSection = (section: AppSection) => {
     setActiveSection(section);
+    setSensorFocus(null);
     if (section !== 'readings') {
       setIsEntryOpen(false);
       setEditingReading(null);
@@ -411,6 +424,7 @@ export default function App() {
   const handleSelectView = (view: AppView) => {
     setActiveSection('readings');
     setActiveView(view);
+    setSensorFocus(null);
   };
 
   const handleSelectInstallationView = (view: InstallationSubView) => {
@@ -418,6 +432,7 @@ export default function App() {
     setActiveInstallationView(view);
     setIsEntryOpen(false);
     setEditingReading(null);
+    setSensorFocus(null);
   };
 
   const handleSelectVwpView = (view: InstallationSubView) => {
@@ -425,6 +440,7 @@ export default function App() {
     setActiveVwpView(view);
     setIsEntryOpen(false);
     setEditingReading(null);
+    setSensorFocus(null);
   };
 
   const handleSelectInclinometerView = (view: InclinometerSubView) => {
@@ -432,6 +448,7 @@ export default function App() {
     setActiveInclinometerView(view);
     setIsEntryOpen(false);
     setEditingReading(null);
+    setSensorFocus(null);
   };
 
   const handleSelectCrackMeterView = (view: CrackMeterSubView) => {
@@ -439,6 +456,7 @@ export default function App() {
     setActiveCrackMeterView(view);
     setIsEntryOpen(false);
     setEditingReading(null);
+    setSensorFocus(null);
   };
 
   const handleSelectManualMonitoringView = (view: ManualMonitoringSubView) => {
@@ -446,6 +464,7 @@ export default function App() {
     setActiveManualMonitoringView(view);
     setIsEntryOpen(false);
     setEditingReading(null);
+    setSensorFocus(null);
   };
 
   const handleOpenSensorFromRegister = (target: SensorNavigationTarget) => {
@@ -486,6 +505,7 @@ export default function App() {
     }));
     setIsEntryOpen(false);
     setEditingReading(null);
+    setSensorFocus(null);
   };
 
   const handleCreateProject = (
@@ -544,12 +564,81 @@ export default function App() {
 
   // Borehole CRUD
   const handleSelectBorehole = (boreholeId: string) => {
+    const clickedBh =
+      activeProject?.boreholes.find((b) => b.id === boreholeId) ?? null;
+
     setDatabase((prev) => ({
       ...prev,
       activeBoreholeId: boreholeId,
     }));
     setIsEntryOpen(false);
     setEditingReading(null);
+    setSensorFocus(null);
+
+    if (!clickedBh) return;
+
+    // Keep the current borehole workspace if it already displays this borehole type
+    if (activeSection === 'vwp' && isVwpBorehole(clickedBh)) {
+      return;
+    }
+    if (activeSection === 'installation' && isInstallationBorehole(clickedBh)) {
+      return;
+    }
+    if (activeSection === 'ipx' && !isVwpBorehole(clickedBh)) {
+      return;
+    }
+    if (activeSection === 'readings' && isReadingsBorehole(clickedBh)) {
+      if (activeView === 'import') {
+        setActiveView('readings');
+      }
+      return;
+    }
+
+    // Clicked a borehole while on a non-borehole section (e.g. Tell Tale, Inclinometers,
+    // Strain Gauges, Backup) or clicked a different borehole type -> open its workspace.
+    if (isVwpBorehole(clickedBh)) {
+      setActiveSection('vwp');
+      return;
+    }
+
+    const lastBhSec = lastBoreholeSectionRef.current;
+    if (
+      lastBhSec === 'installation' &&
+      isInstallationBorehole(clickedBh) &&
+      !hiddenSections.has('installation')
+    ) {
+      setActiveSection('installation');
+    } else if (lastBhSec === 'ipx' && !hiddenSections.has('ipx')) {
+      setActiveSection('ipx');
+    } else if (
+      clickedBh.ipxInstallation &&
+      !clickedBh.installation &&
+      clickedBh.readings.length === 0 &&
+      !hiddenSections.has('ipx')
+    ) {
+      setActiveSection('ipx');
+    } else if (
+      clickedBh.installation &&
+      clickedBh.readings.length === 0 &&
+      !hiddenSections.has('installation')
+    ) {
+      setActiveSection('installation');
+    } else if (!hiddenSections.has('readings')) {
+      setActiveSection('readings');
+      if (activeView === 'import') {
+        setActiveView('readings');
+      }
+    } else if (
+      isInstallationBorehole(clickedBh) &&
+      !hiddenSections.has('installation')
+    ) {
+      setActiveSection('installation');
+    } else if (!hiddenSections.has('ipx')) {
+      setActiveSection('ipx');
+    } else {
+      setActiveSection('readings');
+      setActiveView('readings');
+    }
   };
 
   const buildLinkedInstallation = (
@@ -906,6 +995,20 @@ export default function App() {
     }));
     setIsEntryOpen(false);
     setEditingReading(null);
+    setSensorFocus(null);
+    if (
+      activeSection !== 'vwp' &&
+      activeSection !== 'installation' &&
+      activeSection !== 'readings' &&
+      activeSection !== 'ipx'
+    ) {
+      setActiveSection(isVwpCtx ? 'vwp' : isInstallCtx ? 'installation' : 'readings');
+      if (!isVwpCtx && !isInstallCtx) {
+        setActiveView('readings');
+      }
+    } else if (activeSection === 'readings' && activeView === 'import') {
+      setActiveView('readings');
+    }
     showToast(`Added borehole "${trimmedName}"`);
     return { ok: true };
   };
@@ -2918,6 +3021,7 @@ export default function App() {
                       {/* Main Borehole Content */}
                       {activeView === 'readings' ? (
                         <ReadingsTable
+                          key={`readings-table-${readingsBorehole.id}`}
                           sortedReadings={sortedReadings}
                           unit={activeProject.unit}
                           deltaUnit={deltaUnit}

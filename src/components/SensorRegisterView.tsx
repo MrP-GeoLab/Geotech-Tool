@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowDown,
@@ -880,6 +880,15 @@ export const SensorRegisterView: React.FC<SensorRegisterViewProps> = ({
     col: TableColumnSortKey;
     dir: 'asc' | 'desc';
   } | null>(null);
+
+  useEffect(() => {
+    if (
+      projectFilter !== 'all' &&
+      !projects.some((p) => p.id === projectFilter)
+    ) {
+      setProjectFilter('all');
+    }
+  }, [projects, projectFilter]);
 
   const handleChangeViewMode = (mode: SensorRegisterViewMode) => {
     setViewMode(mode);

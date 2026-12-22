@@ -43,13 +43,22 @@ public class NativeVoicePlugin extends Plugin {
     private static final String PREFS_NAME = "geotech_native_voice_prefs";
     private static final String KEY_ASKED_MIC = "asked_mic_permission";
 
+    // Android 12+ (API 31+) SpeechRecognizer error codes defined as constants for full SDK compatibility
+    private static final int ERROR_TOO_MANY_REQUESTS_CODE = 10;
+    private static final int ERROR_SERVER_DISCONNECTED_CODE = 11;
+    private static final int ERROR_LANGUAGE_NOT_SUPPORTED_CODE = 12;
+    private static final int ERROR_LANGUAGE_UNAVAILABLE_CODE = 13;
+    private static final int MAX_TRANSIENT_RETRIES = 6;
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private SpeechRecognizer speechRecognizer;
     private boolean shouldContinue = false;
     private boolean partialResultsEnabled = true;
     private String activeLang = "en-US";
+    private boolean triedFallbackLocale = false;
     private int sessionToken = 0;
-    private int consecutiveClientErrors = 0;
+    private int recognizerInstanceId = 0;
+    private int consecutiveTransientErrors = 0;
 
     private boolean hasAudioPermission() {
         Context context = getContext();
@@ -206,7 +215,8 @@ public class NativeVoicePlugin extends Plugin {
         activeLang = lang;
         partialResultsEnabled = partial;
         shouldContinue = continuous;
-        consecutiveClientErrors = 0;
+        triedFallbackLocale = false;
+        consecutiveTransientErrors = 0;
 
         final int token = ++sessionToken;
         mainHandler.removeCallbacksAndMessages(null);
@@ -225,9 +235,10 @@ public class NativeVoicePlugin extends Plugin {
     public void stopListening(PluginCall call) {
         shouldContinue = false;
         sessionToken++;
+        recognizerInstanceId++;
         mainHandler.removeCallbacksAndMessages(null);
         mainHandler.post(() -> {
-            destroyRecognizerOnMainThread();
+            destroyRecognizerOnMainThread(true);
             notifyVoiceState(false);
             JSObject ret = new JSObject();
             ret.put("stopped", true);
@@ -240,15 +251,16 @@ public class NativeVoicePlugin extends Plugin {
         Context context = getContext();
         if (context == null) return;
 
-        destroyRecognizerOnMainThread();
+        destroyRecognizerOnMainThread(false);
+        final int instanceId = ++recognizerInstanceId;
 
         try {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context);
             speechRecognizer.setRecognitionListener(new RecognitionListener() {
                 @Override
                 public void onReadyForSpeech(Bundle params) {
-                    if (token != sessionToken) return;
-                    consecutiveClientErrors = 0;
+                    if (token != sessionToken || instanceId != recognizerInstanceId) return;
+                    consecutiveTransientErrors = 0;
                     notifyVoiceState(true);
                 }
 
@@ -274,40 +286,60 @@ public class NativeVoicePlugin extends Plugin {
 
                 @Override
                 public void onError(int error) {
-                    if (token != sessionToken) return;
+                    if (token != sessionToken || instanceId != recognizerInstanceId) return;
+
+                    // Detach and tear down this instance immediately so no trailing callbacks leak
+                    recognizerInstanceId++;
+                    destroyRecognizerOnMainThread(false);
 
                     if (error == SpeechRecognizer.ERROR_NO_MATCH
                         || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                         if (shouldContinue) {
-                            scheduleRestart(token, 350L);
+                            scheduleRestart(token, 500L);
                         } else {
                             notifyVoiceState(false);
                         }
                         return;
                     }
 
-                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-                        if (shouldContinue) {
-                            scheduleRestart(token, 500L);
-                        }
-                        return;
-                    }
-
-                    if (error == SpeechRecognizer.ERROR_CLIENT) {
+                    if (error == ERROR_SERVER_DISCONNECTED_CODE
+                        || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                        || error == ERROR_TOO_MANY_REQUESTS_CODE
+                        || error == SpeechRecognizer.ERROR_CLIENT) {
                         if (!shouldContinue) {
                             notifyVoiceState(false);
                             return;
                         }
-                        consecutiveClientErrors++;
-                        if (consecutiveClientErrors <= 2) {
-                            scheduleRestart(token, 500L);
+                        consecutiveTransientErrors++;
+                        if (consecutiveTransientErrors <= MAX_TRANSIENT_RETRIES) {
+                            long baseDelay = (error == ERROR_TOO_MANY_REQUESTS_CODE) ? 1000L : 650L;
+                            long backoffMs = Math.min(
+                                3000L,
+                                baseDelay + (consecutiveTransientErrors - 1L) * 400L
+                            );
+                            scheduleRestart(token, backoffMs);
+                            return;
+                        }
+                    }
+
+                    if (error == ERROR_LANGUAGE_NOT_SUPPORTED_CODE
+                        || error == ERROR_LANGUAGE_UNAVAILABLE_CODE) {
+                        if (shouldContinue && !triedFallbackLocale) {
+                            triedFallbackLocale = true;
+                            String deviceLang = Locale.getDefault().toLanguageTag();
+                            if (deviceLang != null && !deviceLang.trim().isEmpty()
+                                && !deviceLang.equalsIgnoreCase(activeLang)) {
+                                activeLang = deviceLang;
+                            } else {
+                                activeLang = "en-US";
+                            }
+                            scheduleRestart(token, 700L);
                             return;
                         }
                     }
 
                     if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                         shouldContinue = false;
-                        destroyRecognizerOnMainThread();
                         notifyVoiceState(false);
                         notifyVoiceError(
                             "not-allowed",
@@ -317,7 +349,6 @@ public class NativeVoicePlugin extends Plugin {
                     }
 
                     shouldContinue = false;
-                    destroyRecognizerOnMainThread();
                     notifyVoiceState(false);
 
                     String code;
@@ -333,6 +364,14 @@ public class NativeVoicePlugin extends Plugin {
                             code = "network";
                             message = "Speech recognition service could not connect. Check internet connection or download an offline English speech pack in Android Settings.";
                             break;
+                        case ERROR_SERVER_DISCONNECTED_CODE:
+                            code = "server-disconnected";
+                            message = "Android Speech service disconnected repeatedly. Check internet connection or download an offline English speech pack in Android Settings, then tap Start Voice Input.";
+                            break;
+                        case ERROR_TOO_MANY_REQUESTS_CODE:
+                            code = "too-many-requests";
+                            message = "Android Speech service temporarily rate-limited voice recognition. Wait a moment and tap Start Voice Input.";
+                            break;
                         default:
                             code = "recognition-error-" + error;
                             message = "Voice recognition stopped (Android error " + error + "). Tap Start Voice Input to retry.";
@@ -343,8 +382,8 @@ public class NativeVoicePlugin extends Plugin {
 
                 @Override
                 public void onResults(Bundle results) {
-                    if (token != sessionToken) return;
-                    consecutiveClientErrors = 0;
+                    if (token != sessionToken || instanceId != recognizerInstanceId) return;
+                    consecutiveTransientErrors = 0;
 
                     if (results != null) {
                         ArrayList<String> matches = results.getStringArrayList(
@@ -360,8 +399,13 @@ public class NativeVoicePlugin extends Plugin {
                         }
                     }
 
+                    // Tear down the completed recognizer immediately so Android 12+ cannot emit
+                    // a trailing ERROR_SERVER_DISCONNECTED (11) while waiting to start the next listen.
+                    recognizerInstanceId++;
+                    destroyRecognizerOnMainThread(false);
+
                     if (shouldContinue) {
-                        scheduleRestart(token, 300L);
+                        scheduleRestart(token, 700L);
                     } else {
                         notifyVoiceState(false);
                     }
@@ -369,7 +413,8 @@ public class NativeVoicePlugin extends Plugin {
 
                 @Override
                 public void onPartialResults(Bundle partialResults) {
-                    if (token != sessionToken || partialResults == null) return;
+                    if (token != sessionToken || instanceId != recognizerInstanceId || partialResults == null) return;
+                    consecutiveTransientErrors = 0;
                     ArrayList<String> matches = partialResults.getStringArrayList(
                         SpeechRecognizer.RESULTS_RECOGNITION
                     );
@@ -396,6 +441,7 @@ public class NativeVoicePlugin extends Plugin {
             );
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, activeLang);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, activeLang);
+            intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.getPackageName());
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, partialResultsEnabled);
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
             intent.putExtra(
@@ -411,7 +457,8 @@ public class NativeVoicePlugin extends Plugin {
             notifyVoiceState(true);
         } catch (Exception e) {
             shouldContinue = false;
-            destroyRecognizerOnMainThread();
+            recognizerInstanceId++;
+            destroyRecognizerOnMainThread(true);
             notifyVoiceState(false);
             notifyVoiceError(
                 "start-failed",
@@ -421,6 +468,7 @@ public class NativeVoicePlugin extends Plugin {
     }
 
     private void scheduleRestart(final int token, long delayMs) {
+        mainHandler.removeCallbacksAndMessages(null);
         mainHandler.postDelayed(() -> {
             if (token == sessionToken && shouldContinue && hasAudioPermission()) {
                 startRecognizerOnMainThread(token);
@@ -428,19 +476,27 @@ public class NativeVoicePlugin extends Plugin {
         }, delayMs);
     }
 
-    private void destroyRecognizerOnMainThread() {
-        if (speechRecognizer != null) {
+    private void destroyRecognizerOnMainThread(boolean shouldCancel) {
+        SpeechRecognizer sr = speechRecognizer;
+        speechRecognizer = null;
+        if (sr != null) {
             try {
-                speechRecognizer.cancel();
+                sr.setRecognitionListener(null);
             } catch (Exception ignored) {
                 // Ignore
             }
+            if (shouldCancel) {
+                try {
+                    sr.cancel();
+                } catch (Exception ignored) {
+                    // Ignore
+                }
+            }
             try {
-                speechRecognizer.destroy();
+                sr.destroy();
             } catch (Exception ignored) {
                 // Ignore
             }
-            speechRecognizer = null;
         }
     }
 
@@ -461,8 +517,9 @@ public class NativeVoicePlugin extends Plugin {
     protected void handleOnDestroy() {
         shouldContinue = false;
         sessionToken++;
+        recognizerInstanceId++;
         mainHandler.removeCallbacksAndMessages(null);
-        mainHandler.post(this::destroyRecognizerOnMainThread);
+        mainHandler.post(() -> destroyRecognizerOnMainThread(true));
         super.handleOnDestroy();
     }
 }

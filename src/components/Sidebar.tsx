@@ -189,6 +189,14 @@ export function Sidebar({
     };
   }, []);
 
+  useEffect(() => {
+    setEditingProjId(null);
+    setEditingBhId(null);
+    setConfirmDeleteProjId(null);
+    setConfirmDeleteBhId(null);
+    setNewBhError(null);
+  }, [activeProjectId]);
+
   if (!isOpen) return null;
 
   const closeOnMobile = () => {
@@ -724,13 +732,13 @@ export function Sidebar({
                                           {bh.name}
                                         </span>
                                         <span className="text-xs font-mono tabular-nums text-slate-500 shrink-0">
-                                          {activeSection === 'vwp' && bh.vwpInstallation
+                                          {isVwpBorehole(bh) && bh.vwpInstallation
                                             ? `${bh.vwpInstallation.sensors.length} VWP`
                                             : `${stats.readingCount}r`}
                                         </span>
                                       </div>
                                       <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums truncate">
-                                        {activeSection === 'vwp' && bh.vwpInstallation
+                                        {isVwpBorehole(bh) && bh.vwpInstallation
                                           ? bh.vwpInstallation.installationDate
                                             ? formatDateTimeShort(
                                                 bh.vwpInstallation.installationDate
@@ -739,9 +747,11 @@ export function Sidebar({
                                           : stats.latestTimestamp
                                           ? formatDateTimeShort(stats.latestTimestamp)
                                           : 'No readings'}
-                                        {activeSection !== 'installation' &&
-                                        activeSection !== 'vwp' &&
-                                        isExcelOnly
+                                        {activeSection !== 'vwp' && isVwpBorehole(bh)
+                                          ? ' · VWP'
+                                          : activeSection !== 'installation' &&
+                                            activeSection !== 'vwp' &&
+                                            isExcelOnly
                                           ? ' · Excel'
                                           : activeSection !== 'installation' &&
                                             activeSection !== 'vwp' &&

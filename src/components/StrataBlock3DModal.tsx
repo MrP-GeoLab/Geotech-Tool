@@ -70,6 +70,7 @@ type LithologyKind =
   | 'mudstone'
   | 'rock'
   | 'peat'
+  | 'unlogged'
   | 'generic';
 
 interface NormalizedLayer {
@@ -195,6 +196,51 @@ function createStrataSideTextures(
   const bCtx = bump.getContext('2d')!;
 
   const rand = seededRand(seed);
+
+  // Clean neutral drafting-block texture for unlogged ground (zero fake soil/rock motifs)
+  if (lithology === 'unlogged') {
+    const uGrad = ctx.createLinearGradient(0, 0, 0, h);
+    uGrad.addColorStop(0, '#dde4ec');
+    uGrad.addColorStop(0.5, '#d2dbe5');
+    uGrad.addColorStop(1, '#c5d0dc');
+    ctx.fillStyle = uGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle horizontal engineering depth-grid ticks
+    ctx.strokeStyle = 'rgba(100, 116, 139, 0.14)';
+    ctx.lineWidth = 1;
+    for (let y = 32; y < h; y += 32) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+    }
+    // Very faint 45-degree technical hatching to clearly denote unlogged interval
+    ctx.strokeStyle = 'rgba(100, 116, 139, 0.08)';
+    ctx.lineWidth = 1;
+    for (let x = -h; x < w + h; x += 28) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x + h, h);
+      ctx.stroke();
+    }
+
+    bCtx.fillStyle = 'rgb(128,128,128)';
+    bCtx.fillRect(0, 0, w, h);
+
+    const map = new THREE.CanvasTexture(albedo);
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.ClampToEdgeWrapping;
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.anisotropy = anisotropy;
+
+    const bumpMap = new THREE.CanvasTexture(bump);
+    bumpMap.wrapS = THREE.RepeatWrapping;
+    bumpMap.wrapT = THREE.ClampToEdgeWrapping;
+    bumpMap.anisotropy = anisotropy;
+
+    return { map, bumpMap };
+  }
 
   // Base fill with subtle vertical sedimentary gradient
   const grad = ctx.createLinearGradient(0, 0, 0, h);
@@ -734,32 +780,15 @@ export function StrataBlock3DModal({
 
     const layers: NormalizedLayer[] = [];
     if (validStrata.length === 0) {
+      // No strata entered: show a single clean neutral unlogged block rather than inventing geological layers
       layers.push({
-        id: 'default-top',
+        id: 'unlogged-full',
         fromDepth: 0,
-        toDepth: maxDepth * 0.14,
-        thickness: maxDepth * 0.14,
-        description: 'Topsoil / Made Ground',
-        color: '#8f6b47',
-        lithology: 'topsoil',
-      });
-      layers.push({
-        id: 'default-mid',
-        fromDepth: maxDepth * 0.14,
-        toDepth: maxDepth * 0.55,
-        thickness: maxDepth * 0.41,
-        description: 'Clay / Alluvium (Unlogged)',
-        color: '#b08968',
-        lithology: 'clay',
-      });
-      layers.push({
-        id: 'default-bot',
-        fromDepth: maxDepth * 0.55,
         toDepth: maxDepth,
-        thickness: maxDepth * 0.45,
-        description: 'Competent Stratum / Bedrock',
-        color: '#64748b',
-        lithology: 'rock',
+        thickness: maxDepth,
+        description: 'No Strata Logged',
+        color: '#cbd5e1',
+        lithology: 'unlogged',
       });
     } else {
       let cursor = 0;
@@ -771,8 +800,8 @@ export function StrataBlock3DModal({
             toDepth: s.fromDepth,
             thickness: s.fromDepth - cursor,
             description: 'Unlogged Ground',
-            color: '#9ca3af',
-            lithology: 'generic',
+            color: '#cbd5e1',
+            lithology: 'unlogged',
           });
         }
         const from = Math.max(cursor, s.fromDepth);
@@ -795,9 +824,9 @@ export function StrataBlock3DModal({
           fromDepth: cursor,
           toDepth: maxDepth,
           thickness: maxDepth - cursor,
-          description: 'Underlying Ground',
-          color: '#64748b',
-          lithology: 'rock',
+          description: 'Unlogged Ground',
+          color: '#cbd5e1',
+          lithology: 'unlogged',
         });
       }
     }
@@ -808,6 +837,7 @@ export function StrataBlock3DModal({
       casingBottom: Math.min(maxDepth, casingBottomDepth ?? maxDepth),
       stickup: Math.max(0.2, Math.min(2.2, tocStickup ?? 0.6)),
       hasLoggedStrata: validStrata.length > 0,
+      loggedLayerCount: validStrata.length,
     };
   }, [strata, boreholeDepth, casingBottomDepth, tocStickup, markers, zones]);
 
@@ -1003,10 +1033,12 @@ export function StrataBlock3DModal({
       const lTopY = depthToY(layer.fromDepth);
       const lBotY = depthToY(layer.toDepth);
       const isTop = idx === 0;
+      const isUnlogged = layer.lithology === 'unlogged';
       const topSeed = hashSeed(`seam-${idx}-${layer.fromDepth}`);
       const botSeed = hashSeed(`seam-${idx + 1}-${layer.toDepth}`);
-      const topAmp = isTop ? 0.05 : 0.065;
-      const botAmp = idx === totalLayers - 1 ? 0.02 : 0.065;
+      const topAmp = isTop && isUnlogged ? 0 : isTop ? 0.05 : 0.065;
+      const botAmp =
+        idx === totalLayers - 1 && isUnlogged ? 0 : idx === totalLayers - 1 ? 0.02 : 0.065;
 
       const sideTex = createStrataSideTextures(
         layer.color,
@@ -1017,41 +1049,50 @@ export function StrataBlock3DModal({
       const sideMat = new THREE.MeshStandardMaterial({
         map: sideTex.map,
         bumpMap: sideTex.bumpMap,
-        bumpScale:
-          layer.lithology === 'rock' || layer.lithology === 'gravel'
-            ? 0.055
-            : layer.lithology === 'clay'
-            ? 0.02
-            : 0.035,
-        roughness:
-          layer.lithology === 'clay'
-            ? 0.78
-            : layer.lithology === 'chalk'
-            ? 0.92
-            : layer.lithology === 'rock'
-            ? 0.84
-            : 0.88,
+        bumpScale: isUnlogged
+          ? 0.005
+          : layer.lithology === 'rock' || layer.lithology === 'gravel'
+          ? 0.055
+          : layer.lithology === 'clay'
+          ? 0.02
+          : 0.035,
+        roughness: isUnlogged
+          ? 0.92
+          : layer.lithology === 'clay'
+          ? 0.78
+          : layer.lithology === 'chalk'
+          ? 0.92
+          : layer.lithology === 'rock'
+          ? 0.84
+          : 0.88,
         metalness: 0.02,
       });
 
-      const topMat = isTop
-        ? new THREE.MeshStandardMaterial({
-            map: grassTex.map,
-            bumpMap: grassTex.bumpMap,
-            bumpScale: 0.055,
-            roughness: 0.94,
-            metalness: 0.0,
-          })
-        : new THREE.MeshStandardMaterial({
-            color: new THREE.Color(layer.color).multiplyScalar(1.04),
-            bumpMap: sideTex.bumpMap,
-            bumpScale: 0.025,
-            roughness: 0.9,
-            metalness: 0.0,
-          });
+      const topMat =
+        isTop && !isUnlogged
+          ? new THREE.MeshStandardMaterial({
+              map: grassTex.map,
+              bumpMap: grassTex.bumpMap,
+              bumpScale: 0.055,
+              roughness: 0.94,
+              metalness: 0.0,
+            })
+          : isTop && isUnlogged
+          ? new THREE.MeshStandardMaterial({
+              color: new THREE.Color('#dce3ec'),
+              roughness: 0.92,
+              metalness: 0.0,
+            })
+          : new THREE.MeshStandardMaterial({
+              color: new THREE.Color(layer.color).multiplyScalar(1.04),
+              bumpMap: sideTex.bumpMap,
+              bumpScale: isUnlogged ? 0.005 : 0.025,
+              roughness: 0.9,
+              metalness: 0.0,
+            });
 
       const botMat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(layer.color).multiplyScalar(0.84),
+        color: new THREE.Color(layer.color).multiplyScalar(isUnlogged ? 0.9 : 0.84),
         roughness: 0.92,
         metalness: 0.0,
       });
@@ -1519,7 +1560,7 @@ export function StrataBlock3DModal({
       worldPos: new THREE.Vector3(blockHalf + 0.12, topY + 0.02, 0.15),
       baseWorldPos: new THREE.Vector3(blockHalf + 0.12, topY + 0.02, 0.15),
       layerIdx: 0,
-      color: '#4d7c0f',
+      color: normalized.hasLoggedStrata ? '#4d7c0f' : '#475569',
       side: 'right',
     });
 
@@ -1745,15 +1786,27 @@ export function StrataBlock3DModal({
         const ly = out.height - 22;
         ctx.fillStyle = 'rgba(255,255,255,0.92)';
         ctx.fillRect(0, out.height - 38, out.width, 38);
-        normalized.layers.slice(0, 6).forEach((l) => {
-          const text = `${l.description.slice(0, 18)} (${round1(l.fromDepth)}–${round1(l.toDepth)}${unit})`;
-          ctx.fillStyle = l.color;
+        if (!normalized.hasLoggedStrata) {
+          ctx.fillStyle = '#cbd5e1';
           ctx.fillRect(lx, ly - 10, 12, 12);
-          ctx.fillStyle = '#1e293b';
+          ctx.fillStyle = '#475569';
           ctx.font = `bold ${Math.max(10, Math.round(out.width * 0.01))}px sans-serif`;
-          ctx.fillText(text, lx + 16, ly);
-          lx += ctx.measureText(text).width + 32;
-        });
+          ctx.fillText(
+            `No strata logged (0–${round1(normalized.maxDepth)}${unit}) — showing borehole installation & sensors only`,
+            lx + 16,
+            ly
+          );
+        } else {
+          normalized.layers.slice(0, 6).forEach((l) => {
+            const text = `${l.description.slice(0, 18)} (${round1(l.fromDepth)}–${round1(l.toDepth)}${unit})`;
+            ctx.fillStyle = l.color;
+            ctx.fillRect(lx, ly - 10, 12, 12);
+            ctx.fillStyle = '#1e293b';
+            ctx.font = `bold ${Math.max(10, Math.round(out.width * 0.01))}px sans-serif`;
+            ctx.fillText(text, lx + 16, ly);
+            lx += ctx.measureText(text).width + 32;
+          });
+        }
 
         return out.toDataURL('image/png');
       } catch {
@@ -1870,8 +1923,8 @@ export function StrataBlock3DModal({
             <p className="truncate text-xs text-slate-500">
               {projectName ? `${projectName} · ` : ''}
               {normalized.hasLoggedStrata
-                ? `${normalized.layers.length} strata layer${normalized.layers.length === 1 ? '' : 's'}`
-                : 'Preview soil profile (add strata rows to customize)'}{' '}
+                ? `${normalized.loggedLayerCount} logged strat${normalized.loggedLayerCount === 1 ? 'um' : 'a'}`
+                : 'No strata logged (showing borehole casing & sensors only)'}{' '}
               · Depth {round1(normalized.maxDepth)} {unit} · Casing base{' '}
               {round1(normalized.casingBottom)} {unit}
             </p>
@@ -1910,6 +1963,17 @@ export function StrataBlock3DModal({
                   Hardware or browser WebGL support is required to render the interactive 3D cutaway block.
                 </p>
               </div>
+            </div>
+          )}
+
+          {!webglError && !normalized.hasLoggedStrata && (
+            <div className="pointer-events-none absolute top-3 left-3 max-w-xs rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 shadow-xs">
+              <p className="text-[11px] font-bold text-amber-900">
+                No geological strata entered
+              </p>
+              <p className="mt-0.5 text-[10px] leading-snug text-amber-800">
+                Showing unlogged ground with actual borehole casing, grout zones, and sensors. Add strata rows to display real layers.
+              </p>
             </div>
           )}
 
@@ -2021,16 +2085,21 @@ export function StrataBlock3DModal({
                 </div>
 
                 {/* Explode Slider */}
-                <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700">
+                <label
+                  className={`flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 ${
+                    normalized.layers.length <= 1 ? 'opacity-50' : ''
+                  }`}
+                >
                   <span>Explode</span>
                   <input
                     type="range"
                     min={0}
                     max={1}
                     step={0.05}
-                    value={explodeFactor}
+                    disabled={normalized.layers.length <= 1}
+                    value={normalized.layers.length <= 1 ? 0 : explodeFactor}
                     onChange={(e) => setExplodeFactor(Number(e.target.value))}
-                    className="h-1.5 w-20 accent-sky-700"
+                    className="h-1.5 w-20 accent-sky-700 disabled:cursor-not-allowed"
                   />
                 </label>
 
