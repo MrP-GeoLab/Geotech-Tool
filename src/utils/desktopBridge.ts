@@ -27,6 +27,14 @@ export interface DesktopSaveResult {
   message: string;
 }
 
+export interface DesktopSupplierFetchResult {
+  ok: boolean;
+  status: number;
+  url: string;
+  text: string;
+  error?: string;
+}
+
 interface GeotechDesktopApi {
   isDesktop: boolean;
   platform: string;
@@ -40,6 +48,7 @@ interface GeotechDesktopApi {
     dataBase64: string;
     mimeType: string;
   }) => Promise<DesktopSaveResult>;
+  fetchSupplierUrl?: (url: string) => Promise<DesktopSupplierFetchResult>;
   onUpdateStatus: (cb: (status: DesktopUpdateStatus) => void) => () => void;
   onOpenUpdatesModal: (cb: () => void) => () => void;
 }
@@ -117,4 +126,13 @@ export async function saveFileViaDesktop(
     dataBase64,
     mimeType,
   });
+}
+
+export async function fetchSupplierUrlViaDesktop(
+  url: string
+): Promise<DesktopSupplierFetchResult | null> {
+  if (!isDesktopApp() || typeof window.geotechDesktop?.fetchSupplierUrl !== 'function') {
+    return null;
+  }
+  return window.geotechDesktop.fetchSupplierUrl(url);
 }

@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('geotechDesktop', {
   downloadUpdate: () => ipcRenderer.invoke('desktop:download-update'),
   installUpdate: () => ipcRenderer.invoke('desktop:install-update'),
   saveFile: (payload) => ipcRenderer.invoke('desktop:save-file', payload),
+  fetchSupplierUrl: (url) => ipcRenderer.invoke('desktop:fetch-supplier-url', url),
   onUpdateStatus: (callback) => {
     const handler = (_event, status) => callback(status);
     ipcRenderer.on('desktop:update-status', handler);

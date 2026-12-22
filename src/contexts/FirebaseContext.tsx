@@ -9,9 +9,15 @@ import {
   useState,
 } from 'react';
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   User,
 } from 'firebase/auth';
 import { AppDatabase, Project } from '../types/extensometer';
@@ -31,6 +37,7 @@ import {
   upsertUserProfile,
 } from '../utils/firebaseSync';
 import { isAndroidApp } from '../utils/androidUpdater';
+import { isDesktopApp } from '../utils/desktopBridge';
 
 const AUTO_BACKUP_STORAGE_KEY = 'geotool_firebase_auto_backup_v1';
 const LAST_SYNC_STORAGE_KEY = 'geotool_firebase_last_sync_v1';
@@ -44,6 +51,7 @@ export interface CloudSyncNotice {
 export interface FirebaseSyncContextValue {
   user: User | null;
   authReady: boolean;
+  isEmailVerified: boolean;
   isOnline: boolean;
   isBusy: boolean;
   busyAction: string | null;
@@ -54,6 +62,15 @@ export interface FirebaseSyncContextValue {
   notice: CloudSyncNotice | null;
   clearNotice: () => void;
   signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  registerWithEmail: (
+    email: string,
+    password: string,
+    displayName?: string
+  ) => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
+  resendVerificationEmail: () => Promise<void>;
+  refreshEmailVerification: () => Promise<void>;
   signOutFromCloud: () => Promise<void>;
   setAutoBackupEnabled: (enabled: boolean) => Promise<void>;
   refreshCloudProjects: () => Promise<void>;
@@ -125,20 +142,46 @@ function formatFriendlySyncError(error: unknown): string {
   if (code === 'auth/popup-blocked') {
     return 'Sign-In popup was blocked. Allow popups for this app and try again.';
   }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email & Password sign-in is not enabled yet in Firebase Console. Enable Authentication -> Sign-in method -> Email/Password first.';
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return 'Incorrect email or password. Double-check your details or use "Forgot password?" below.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'An account already exists for this email. Switch to Sign In, or click "Forgot password?" to set a password for an existing Google account.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Password must be at least 6 characters long.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Please enter a valid email address.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many sign-in or email attempts. Please wait a minute and try again.';
+  }
   if (
     code === 'auth/unauthorized-domain' ||
     code === 'auth/operation-not-supported-in-this-environment'
   ) {
-    return isAndroidApp()
-      ? 'Google Sign-In popup is restricted in this Android WebView environment. You can still use offline JSON backups or sign in from Chrome/PWA.'
-      : 'This domain is not authorized for Google Sign-In yet.';
+    if (isDesktopApp()) {
+      return 'Google blocks Sign-In popups inside the standalone Windows desktop app. Use Email & Password sign-in above (works natively across Windows, Android, and Web).';
+    }
+    if (isAndroidApp()) {
+      return 'Google Sign-In popup is restricted inside the Android app. Use Email & Password sign-in above (works natively across Android, Windows, and Web).';
+    }
+    return 'This domain is not authorized for Google Sign-In yet.';
   }
   const msg = String(errObj?.message || '');
   try {
     const parsed = JSON.parse(msg) as { error?: string };
     if (parsed?.error) {
       if (parsed.error.toLowerCase().includes('permission')) {
-        return 'Permission denied by Firestore rules. Ensure your Google account email is verified and sign in again.';
+        return 'Permission denied by Firestore rules. Please verify your email address and tap "I\'ve Verified — Continue".';
       }
       return parsed.error;
     }
@@ -156,6 +199,7 @@ interface FirebaseProviderProps {
 export function FirebaseProvider({ projects, children }: FirebaseProviderProps) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [isEmailVerified, setIsEmailVerified] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -194,6 +238,7 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
+      setIsEmailVerified(Boolean(nextUser?.emailVerified));
       setAuthReady(true);
       if (!nextUser) {
         setCloudProjects([]);
@@ -205,7 +250,7 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
 
   const refreshCloudProjects = useCallback(async () => {
     const currentUser = auth.currentUser;
-    if (!currentUser) return;
+    if (!currentUser || !currentUser.emailVerified) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setNotice({
         type: 'info',
@@ -241,11 +286,37 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
     }
   }, []);
 
-  // Load cloud summary whenever a signed-in user comes online
+  // Load cloud summary whenever a signed-in verified user comes online
   useEffect(() => {
-    if (!authReady || !user || !isOnline) return;
+    if (!authReady || !user || !isEmailVerified || !isOnline) return;
     void refreshCloudProjects();
-  }, [authReady, user, isOnline, refreshCloudProjects]);
+  }, [authReady, user, isEmailVerified, isOnline, refreshCloudProjects]);
+
+  const hydrateSignedInUser = useCallback(async (signedInUser: User) => {
+    setIsEmailVerified(Boolean(signedInUser.emailVerified));
+    if (!signedInUser.emailVerified) {
+      setNotice({
+        type: 'info',
+        text: `Signed in as ${signedInUser.email || 'your account'}. Please verify your email address from the link in your inbox, then tap "I've Verified — Continue" to enable Cloud Sync.`,
+      });
+      return;
+    }
+    const profile = await upsertUserProfile(
+      signedInUser,
+      loadStoredAutoBackup(),
+      false
+    );
+    if (profile.lastSyncedAtIso) {
+      setLastSyncedAtIso(profile.lastSyncedAtIso);
+      saveStoredLastSync(profile.lastSyncedAtIso);
+    }
+    const list = await fetchCloudProjectsSummary(signedInUser.uid);
+    setCloudProjects(list);
+    setNotice({
+      type: 'success',
+      text: `Signed in as ${signedInUser.email || signedInUser.displayName || 'user'}. Ready to back up or restore projects.`,
+    });
+  }, []);
 
   const signInWithGoogle = useCallback(async () => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -262,20 +333,216 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
     try {
       const result = await signInWithPopup(auth, googleProvider);
       if (result.user) {
-        const profile = await upsertUserProfile(
-          result.user,
-          loadStoredAutoBackup(),
-          false
-        );
-        if (profile.lastSyncedAtIso) {
-          setLastSyncedAtIso(profile.lastSyncedAtIso);
-          saveStoredLastSync(profile.lastSyncedAtIso);
-        }
-        const list = await fetchCloudProjectsSummary(result.user.uid);
-        setCloudProjects(list);
+        await hydrateSignedInUser(result.user);
+      }
+    } catch (error) {
+      setNotice({
+        type: isOfflineNetworkError(error) ? 'info' : 'error',
+        text: formatFriendlySyncError(error),
+      });
+    } finally {
+      setIsBusy(false);
+      setBusyAction(null);
+    }
+  }, [hydrateSignedInUser]);
+
+  const signInWithEmail = useCallback(
+    async (email: string, password: string) => {
+      const cleanEmail = email.trim();
+      if (!cleanEmail || !password) {
         setNotice({
-          type: 'success',
-          text: `Signed in as ${result.user.email || result.user.displayName || 'Google user'}. Ready to back up or restore projects.`,
+          type: 'warning',
+          text: 'Enter both your email address and password to sign in.',
+        });
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setNotice({
+          type: 'info',
+          text: 'You are currently offline. Reconnect to sign in — all local projects continue working offline.',
+        });
+        return;
+      }
+
+      setIsBusy(true);
+      setBusyAction('Signing in…');
+      setNotice(null);
+      try {
+        const result = await signInWithEmailAndPassword(auth, cleanEmail, password);
+        if (result.user) {
+          await result.user.getIdToken(true);
+          await hydrateSignedInUser(result.user);
+        }
+      } catch (error) {
+        setNotice({
+          type: isOfflineNetworkError(error) ? 'info' : 'error',
+          text: formatFriendlySyncError(error),
+        });
+      } finally {
+        setIsBusy(false);
+        setBusyAction(null);
+      }
+    },
+    [hydrateSignedInUser]
+  );
+
+  const registerWithEmail = useCallback(
+    async (email: string, password: string, displayName?: string) => {
+      const cleanEmail = email.trim();
+      const cleanName = (displayName || '').trim().slice(0, 120);
+      if (!cleanEmail || !password) {
+        setNotice({
+          type: 'warning',
+          text: 'Enter an email address and a password (at least 6 characters).',
+        });
+        return;
+      }
+      if (password.length < 6) {
+        setNotice({
+          type: 'warning',
+          text: 'Password must be at least 6 characters long.',
+        });
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setNotice({
+          type: 'info',
+          text: 'You are currently offline. Connect to the internet to create a Cloud Sync account.',
+        });
+        return;
+      }
+
+      setIsBusy(true);
+      setBusyAction('Creating account…');
+      setNotice(null);
+      try {
+        const result = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+        if (result.user) {
+          if (cleanName) {
+            try {
+              await updateProfile(result.user, { displayName: cleanName });
+            } catch {
+              // Non-fatal profile name update
+            }
+          }
+          try {
+            await sendEmailVerification(result.user);
+          } catch {
+            // User can click Resend Verification Email below
+          }
+          setIsEmailVerified(Boolean(result.user.emailVerified));
+          setNotice({
+            type: 'success',
+            text: `Account created for ${cleanEmail}. We sent a verification link to your inbox (check spam/junk too) — click it, then tap "I've Verified — Continue".`,
+          });
+        }
+      } catch (error) {
+        setNotice({
+          type: isOfflineNetworkError(error) ? 'info' : 'error',
+          text: formatFriendlySyncError(error),
+        });
+      } finally {
+        setIsBusy(false);
+        setBusyAction(null);
+      }
+    },
+    []
+  );
+
+  const sendPasswordReset = useCallback(async (email: string) => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setNotice({
+        type: 'warning',
+        text: 'Enter your email address first, then click "Forgot password?".',
+      });
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setNotice({
+        type: 'info',
+        text: 'Connect to the internet to send a password reset email.',
+      });
+      return;
+    }
+
+    setIsBusy(true);
+    setBusyAction('Sending reset email…');
+    setNotice(null);
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      setNotice({
+        type: 'success',
+        text: `Password reset email sent to ${cleanEmail}. Check your inbox (and spam folder) to set or reset your password.`,
+      });
+    } catch (error) {
+      setNotice({
+        type: isOfflineNetworkError(error) ? 'info' : 'error',
+        text: formatFriendlySyncError(error),
+      });
+    } finally {
+      setIsBusy(false);
+      setBusyAction(null);
+    }
+  }, []);
+
+  const resendVerificationEmail = useCallback(async () => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setNotice({
+        type: 'info',
+        text: 'Connect to the internet to resend the verification email.',
+      });
+      return;
+    }
+
+    setIsBusy(true);
+    setBusyAction('Sending verification email…');
+    setNotice(null);
+    try {
+      await sendEmailVerification(currentUser);
+      setNotice({
+        type: 'success',
+        text: `Verification link resent to ${currentUser.email || 'your inbox'}. Open the link, then tap "I've Verified — Continue".`,
+      });
+    } catch (error) {
+      setNotice({
+        type: isOfflineNetworkError(error) ? 'info' : 'error',
+        text: formatFriendlySyncError(error),
+      });
+    } finally {
+      setIsBusy(false);
+      setBusyAction(null);
+    }
+  }, []);
+
+  const refreshEmailVerification = useCallback(async () => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setNotice({
+        type: 'info',
+        text: 'Connect to the internet to check verification status.',
+      });
+      return;
+    }
+
+    setIsBusy(true);
+    setBusyAction('Checking verification…');
+    setNotice(null);
+    try {
+      await reload(currentUser);
+      await currentUser.getIdToken(true);
+      if (currentUser.emailVerified) {
+        setUser(currentUser);
+        setIsEmailVerified(true);
+        await hydrateSignedInUser(currentUser);
+      } else {
+        setIsEmailVerified(false);
+        setNotice({
+          type: 'warning',
+          text: `Email is not verified yet. Open the verification email sent to ${currentUser.email || 'your address'} and click the link first.`,
         });
       }
     } catch (error) {
@@ -287,7 +554,7 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
       setIsBusy(false);
       setBusyAction(null);
     }
-  }, []);
+  }, [hydrateSignedInUser]);
 
   const signOutFromCloud = useCallback(async () => {
     setIsBusy(true);
@@ -315,7 +582,11 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
     setAutoBackupState(enabled);
     saveStoredAutoBackup(enabled);
     const currentUser = auth.currentUser;
-    if (currentUser && (typeof navigator === 'undefined' || navigator.onLine)) {
+    if (
+      currentUser &&
+      currentUser.emailVerified &&
+      (typeof navigator === 'undefined' || navigator.onLine)
+    ) {
       try {
         await upsertUserProfile(currentUser, enabled, false);
       } catch (error) {
@@ -332,10 +603,10 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
   const backupAllProjects = useCallback(
     async (projectsToSync: Project[]) => {
       const currentUser = auth.currentUser;
-      if (!currentUser) {
+      if (!currentUser || !currentUser.emailVerified) {
         setNotice({
           type: 'warning',
-          text: 'Sign in with Google first to back up projects to Firebase.',
+          text: 'Sign in with a verified Cloud Sync account first to back up projects.',
         });
         return;
       }
@@ -390,10 +661,10 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
   const backupProject = useCallback(
     async (project: Project) => {
       const currentUser = auth.currentUser;
-      if (!currentUser) {
+      if (!currentUser || !currentUser.emailVerified) {
         setNotice({
           type: 'warning',
-          text: 'Sign in with Google first to back up this project.',
+          text: 'Sign in with a verified Cloud Sync account first to back up this project.',
         });
         return;
       }
@@ -448,10 +719,10 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
       selectedCloudId?: string
     ) => {
       const currentUser = auth.currentUser;
-      if (!currentUser) {
+      if (!currentUser || !currentUser.emailVerified) {
         setNotice({
           type: 'warning',
-          text: 'Sign in with Google first to restore projects from Firebase.',
+          text: 'Sign in with a verified Cloud Sync account first to restore projects.',
         });
         return;
       }
@@ -512,7 +783,7 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
 
   const deleteFromCloud = useCallback(async (cloudProjectId: string) => {
     const currentUser = auth.currentUser;
-    if (!currentUser) return;
+    if (!currentUser || !currentUser.emailVerified) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setNotice({
         type: 'info',
@@ -552,7 +823,7 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
       return;
     }
 
-    if (!autoBackupEnabled || !user) return;
+    if (!autoBackupEnabled || !user || !isEmailVerified) return;
     if (currentFingerprint === lastSyncedFingerprintRef.current) return;
 
     if (!isOnline) {
@@ -570,6 +841,7 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
       const latestFp = computeProjectsFingerprint(latestProjects);
       if (
         !auth.currentUser ||
+        !auth.currentUser.emailVerified ||
         !navigator.onLine ||
         latestFp === lastSyncedFingerprintRef.current
       ) {
@@ -584,21 +856,22 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
         debounceTimerRef.current = null;
       }
     };
-  }, [projects, autoBackupEnabled, user, isOnline, backupAllProjects]);
+  }, [projects, autoBackupEnabled, user, isEmailVerified, isOnline, backupAllProjects]);
 
   // Flush queued offline edits automatically once the device regains signal
   useEffect(() => {
-    if (!isOnline || !pendingOfflineSync || !autoBackupEnabled || !user) return;
+    if (!isOnline || !pendingOfflineSync || !autoBackupEnabled || !user || !isEmailVerified) return;
     const timer = window.setTimeout(() => {
       void backupAllProjects(projectsRef.current);
     }, 2000);
     return () => window.clearTimeout(timer);
-  }, [isOnline, pendingOfflineSync, autoBackupEnabled, user, backupAllProjects]);
+  }, [isOnline, pendingOfflineSync, autoBackupEnabled, user, isEmailVerified, backupAllProjects]);
 
   const value = useMemo<FirebaseSyncContextValue>(
     () => ({
       user,
       authReady,
+      isEmailVerified,
       isOnline,
       isBusy,
       busyAction,
@@ -609,6 +882,11 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
       notice,
       clearNotice: () => setNotice(null),
       signInWithGoogle,
+      signInWithEmail,
+      registerWithEmail,
+      sendPasswordReset,
+      resendVerificationEmail,
+      refreshEmailVerification,
       signOutFromCloud,
       setAutoBackupEnabled,
       refreshCloudProjects,
@@ -620,6 +898,7 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
     [
       user,
       authReady,
+      isEmailVerified,
       isOnline,
       isBusy,
       busyAction,
@@ -629,6 +908,11 @@ export function FirebaseProvider({ projects, children }: FirebaseProviderProps) 
       cloudProjects,
       notice,
       signInWithGoogle,
+      signInWithEmail,
+      registerWithEmail,
+      sendPasswordReset,
+      resendVerificationEmail,
+      refreshEmailVerification,
       signOutFromCloud,
       setAutoBackupEnabled,
       refreshCloudProjects,

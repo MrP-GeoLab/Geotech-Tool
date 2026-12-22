@@ -4,6 +4,10 @@ import { APP_VERSION } from '../constants/version';
 import { isDesktopApp } from './desktopBridge';
 
 interface NativeUrlOpenerPlugin {
+  downloadApk: (options: {
+    url: string;
+    filename?: string;
+  }) => Promise<{ started: boolean; downloadId?: number; filename?: string; error?: string }>;
   openExternalUrl: (options: { url: string }) => Promise<{ opened: boolean }>;
 }
 
@@ -266,21 +270,46 @@ export async function checkForAndroidUpdates(
   }
 }
 
-export async function openAndroidUpdateDownload(url: string): Promise<boolean> {
+export async function openAndroidUpdateDownload(
+  url: string,
+  fileName?: string
+): Promise<'download-manager' | 'external-browser' | 'fallback' | false> {
   if (!url) return false;
+  const isDirectApk =
+    url.toLowerCase().includes('.apk') || Boolean(fileName?.toLowerCase().endsWith('.apk'));
+
   if (Capacitor.isNativePlatform()) {
-    if (Capacitor.isPluginAvailable('Browser')) {
-      try {
-        await Browser.open({ url });
-        return true;
-      } catch {
-        // Fallback to native external URL intent below
-      }
-    }
     if (Capacitor.isPluginAvailable('NativeFileExport')) {
+      // 1. For direct .apk links, use Android's native DownloadManager so the APK
+      //    downloads directly into Downloads with notification progress (never freezes
+      //    inside a Chrome Custom Tab redirect).
+      if (isDirectApk) {
+        try {
+          const dlRes = await NativeFileExportOpener.downloadApk({
+            url,
+            filename: fileName || 'GeotechTool-update.apk',
+          });
+          if (dlRes?.started) return 'download-manager';
+        } catch {
+          // Older APK without downloadApk method — fall through to full external browser
+        }
+      }
+
+      // 2. Open in the full external system browser (Intent.ACTION_VIEW) rather than a
+      //    Chrome Custom Tab so GitHub release downloads hand off cleanly to Android Downloads.
       try {
         const res = await NativeFileExportOpener.openExternalUrl({ url });
-        if (res?.opened) return true;
+        if (res?.opened) return 'external-browser';
+      } catch {
+        // Fall through to Browser plugin below
+      }
+    }
+
+    // 3. Last-resort native fallback for regular release pages
+    if (!isDirectApk && Capacitor.isPluginAvailable('Browser')) {
+      try {
+        await Browser.open({ url });
+        return 'fallback';
       } catch {
         // Fallback below
       }
@@ -294,7 +323,7 @@ export async function openAndroidUpdateDownload(url: string): Promise<boolean> {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    return true;
+    return 'fallback';
   } catch {
     return false;
   }

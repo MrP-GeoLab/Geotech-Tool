@@ -465,6 +465,75 @@ app.whenReady().then(() => {
     }
   });
 
+  const ALLOWED_SUPPLIER_HOSTS = new Set([
+    'www.findchips.com',
+    'findchips.com',
+    'www.rapidonline.com',
+    'rapidonline.com',
+    'api.frankfurter.dev',
+  ]);
+
+  ipcMain.handle('desktop:fetch-supplier-url', async (_event, rawUrl) => {
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+      return { ok: false, status: 0, url: '', text: '', error: 'Missing URL' };
+    }
+    let parsed;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch {
+      return { ok: false, status: 0, url: '', text: '', error: 'Invalid URL' };
+    }
+    if (parsed.protocol !== 'https:' || !ALLOWED_SUPPLIER_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return { ok: false, status: 403, url: '', text: '', error: 'Host not permitted' };
+    }
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 7000);
+    try {
+      const response = await fetch(parsed.toString(), {
+        method: 'GET',
+        redirect: 'follow',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          'Accept-Language': 'en-GB,en;q=0.9',
+        },
+        signal: ctrl.signal,
+      });
+      const finalUrl = response.url || parsed.toString();
+      try {
+        const finalParsed = new URL(finalUrl);
+        if (
+          finalParsed.protocol !== 'https:' ||
+          !ALLOWED_SUPPLIER_HOSTS.has(finalParsed.hostname.toLowerCase())
+        ) {
+          return { ok: false, status: 403, url: finalUrl, text: '', error: 'Redirect host not permitted' };
+        }
+      } catch {
+        return { ok: false, status: 403, url: '', text: '', error: 'Invalid redirect URL' };
+      }
+
+      const rawText = await response.text();
+      const text = rawText.length > 2_500_000 ? rawText.slice(0, 2_500_000) : rawText;
+      return {
+        ok: response.ok,
+        status: response.status,
+        url: finalUrl,
+        text,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 0,
+        url: parsed.toString(),
+        text: '',
+        error: err instanceof Error ? err.message : 'Network error',
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   configureAutoUpdater();
   createApplicationMenu();
   createMainWindow();

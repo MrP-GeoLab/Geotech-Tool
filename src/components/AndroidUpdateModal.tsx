@@ -64,20 +64,22 @@ export function AndroidUpdateModal({
   const handleDownloadApk = async () => {
     const targetUrl = status.apkUrl || status.releasePageUrl;
     if (!targetUrl) return;
-    const opened = await openAndroidUpdateDownload(targetUrl);
-    if (opened) {
+    const method = await openAndroidUpdateDownload(targetUrl, status.apkFileName);
+    if (method) {
       onStatusChange({
         ...status,
         state: 'downloaded',
         message:
-          'APK download started in Android browser/Downloads. Tap the downloaded .apk notification to install the update.',
+          method === 'download-manager'
+            ? `Downloading ${status.apkFileName || 'APK'} to Android Downloads. Pull down your notification bar and tap the finished download to install.`
+            : 'Opened update download in your Android browser. Once saved to Downloads, tap the .apk file to install.',
       });
     } else {
       onStatusChange({
         ...status,
         state: 'error',
         message:
-          'Could not launch Android downloader automatically. Use "Open Release Page" below.',
+          'Could not launch Android downloader automatically. Use "Release Page" below in Chrome.',
       });
     }
   };

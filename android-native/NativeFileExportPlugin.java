@@ -1,5 +1,6 @@
 package com.magex.readings;
 
+import android.app.DownloadManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -20,9 +21,18 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -291,6 +301,62 @@ public class NativeFileExportPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void downloadApk(PluginCall call) {
+        String rawUrl = call.getString("url", "");
+        String rawName = call.getString("filename", "GeotechTool-update.apk");
+        Context context = getContext();
+
+        if (context == null || rawUrl == null || rawUrl.trim().isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("started", false);
+            ret.put("error", "Missing APK download URL or Android context");
+            call.resolve(ret);
+            return;
+        }
+
+        String url = rawUrl.trim();
+        String filename = sanitizeFilename(rawName);
+        if (!filename.toLowerCase().endsWith(".apk")) {
+            filename = filename + ".apk";
+        }
+
+        try {
+            DownloadManager dm = (DownloadManager) context.getSystemService(
+                Context.DOWNLOAD_SERVICE
+            );
+            if (dm == null) {
+                throw new IllegalStateException("Android DownloadManager service unavailable");
+            }
+
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+            request.setTitle(filename);
+            request.setDescription("Downloading Geotechnical Installation Tool update...");
+            request.setMimeType("application/vnd.android.package-archive");
+            request.setNotificationVisibility(
+                DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+            );
+            request.setAllowedOverMetered(true);
+            request.setAllowedOverRoaming(true);
+            request.setDestinationInExternalPublicDir(
+                Environment.DIRECTORY_DOWNLOADS,
+                filename
+            );
+
+            long downloadId = dm.enqueue(request);
+            JSObject ret = new JSObject();
+            ret.put("started", true);
+            ret.put("downloadId", downloadId);
+            ret.put("filename", filename);
+            call.resolve(ret);
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("started", false);
+            ret.put("error", e.getMessage());
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
     public void openExternalUrl(PluginCall call) {
         String url = call.getString("url", "");
         Context context = getContext();
@@ -313,6 +379,143 @@ public class NativeFileExportPlugin extends Plugin {
             ret.put("error", e.getMessage());
             call.resolve(ret);
         }
+    }
+
+    private static final Set<String> ALLOWED_SUPPLIER_HOSTS = new HashSet<>(
+        Arrays.asList(
+            "www.findchips.com",
+            "findchips.com",
+            "www.rapidonline.com",
+            "rapidonline.com",
+            "api.frankfurter.dev"
+        )
+    );
+
+    private static final int MAX_SUPPLIER_RESPONSE_BYTES = 2_500_000;
+
+    private boolean isAllowedSupplierUrl(URL parsed) {
+        if (parsed == null) return false;
+        String protocol = parsed.getProtocol();
+        String host = parsed.getHost();
+        if (protocol == null || host == null) return false;
+        return "https".equalsIgnoreCase(protocol)
+            && ALLOWED_SUPPLIER_HOSTS.contains(host.toLowerCase(Locale.US));
+    }
+
+    @PluginMethod
+    public void fetchSupplierUrl(PluginCall call) {
+        final String rawUrl = call.getString("url", "");
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("status", 0);
+            ret.put("url", "");
+            ret.put("text", "");
+            ret.put("error", "Missing URL");
+            call.resolve(ret);
+            return;
+        }
+
+        final String trimmedUrl = rawUrl.trim();
+        ioExecutor.execute(() -> {
+            JSObject ret = new JSObject();
+            HttpURLConnection conn = null;
+            try {
+                URL currentUrl = new URL(trimmedUrl);
+                if (!isAllowedSupplierUrl(currentUrl)) {
+                    ret.put("ok", false);
+                    ret.put("status", 403);
+                    ret.put("url", trimmedUrl);
+                    ret.put("text", "");
+                    ret.put("error", "Host not permitted");
+                    call.resolve(ret);
+                    return;
+                }
+
+                int redirects = 0;
+                int status = 0;
+                while (redirects < 5) {
+                    conn = (HttpURLConnection) currentUrl.openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(6500);
+                    conn.setReadTimeout(7000);
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                    );
+                    conn.setRequestProperty("Accept-Language", "en-GB,en;q=0.9");
+
+                    status = conn.getResponseCode();
+                    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                        String location = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        conn = null;
+                        if (location == null || location.trim().isEmpty()) {
+                            break;
+                        }
+                        URL nextUrl = new URL(currentUrl, location.trim());
+                        if (!isAllowedSupplierUrl(nextUrl)) {
+                            ret.put("ok", false);
+                            ret.put("status", 403);
+                            ret.put("url", nextUrl.toString());
+                            ret.put("text", "");
+                            ret.put("error", "Redirect host not permitted");
+                            call.resolve(ret);
+                            return;
+                        }
+                        currentUrl = nextUrl;
+                        redirects++;
+                        continue;
+                    }
+                    break;
+                }
+
+                if (conn == null) {
+                    ret.put("ok", false);
+                    ret.put("status", status);
+                    ret.put("url", currentUrl.toString());
+                    ret.put("text", "");
+                    ret.put("error", "Too many redirects");
+                    call.resolve(ret);
+                    return;
+                }
+
+                InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                if (stream != null) {
+                    try (InputStream in = stream) {
+                        byte[] buf = new byte[8192];
+                        int total = 0;
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            int remaining = MAX_SUPPLIER_RESPONSE_BYTES - total;
+                            if (remaining <= 0) break;
+                            int toWrite = Math.min(n, remaining);
+                            baos.write(buf, 0, toWrite);
+                            total += toWrite;
+                        }
+                    }
+                }
+
+                String body = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                ret.put("ok", status >= 200 && status < 300);
+                ret.put("status", status);
+                ret.put("url", currentUrl.toString());
+                ret.put("text", body);
+            } catch (Exception e) {
+                ret.put("ok", false);
+                ret.put("status", 0);
+                ret.put("url", trimmedUrl);
+                ret.put("text", "");
+                ret.put("error", e.getMessage());
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+            call.resolve(ret);
+        });
     }
 
     @Override

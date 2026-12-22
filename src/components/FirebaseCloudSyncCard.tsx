@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { FormEvent, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -6,17 +6,24 @@ import {
   CloudDownload,
   CloudOff,
   CloudUpload,
+  Eye,
+  EyeOff,
   Info,
+  KeyRound,
   Loader2,
   LogIn,
   LogOut,
+  Mail,
   RefreshCw,
   ShieldCheck,
   Trash2,
+  UserPlus,
 } from 'lucide-react';
 import { AppDatabase, Project } from '../types/extensometer';
 import { useFirebaseSync } from '../contexts/FirebaseContext';
 import { ProjectModuleId } from '../utils/firebaseSync';
+import { isDesktopApp } from '../utils/desktopBridge';
+import { isAndroidApp } from '../utils/androidUpdater';
 
 interface FirebaseCloudSyncCardProps {
   database: AppDatabase;
@@ -61,6 +68,7 @@ export function FirebaseCloudSyncCard({
   const {
     user,
     authReady,
+    isEmailVerified,
     isOnline,
     isBusy,
     busyAction,
@@ -70,6 +78,11 @@ export function FirebaseCloudSyncCard({
     cloudProjects,
     notice,
     signInWithGoogle,
+    signInWithEmail,
+    registerWithEmail,
+    sendPasswordReset,
+    resendVerificationEmail,
+    refreshEmailVerification,
     signOutFromCloud,
     setAutoBackupEnabled,
     refreshCloudProjects,
@@ -81,6 +94,22 @@ export function FirebaseCloudSyncCard({
 
   const [confirmReplaceAll, setConfirmReplaceAll] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [nameInput, setNameInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  const isStandaloneShell = isDesktopApp() || isAndroidApp();
+
+  const handleEmailAuthSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (authMode === 'register') {
+      void registerWithEmail(emailInput, passwordInput, nameInput);
+    } else {
+      void signInWithEmail(emailInput, passwordInput);
+    }
+  };
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
@@ -146,35 +175,221 @@ export function FirebaseCloudSyncCard({
             <span>Checking cloud session…</span>
           </div>
         ) : !user ? (
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white p-4">
-            <div className="space-y-1">
-              <div className="text-sm font-semibold text-slate-900">
-                Sign in with Google to enable Cloud Backup
+          <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-sm font-semibold text-slate-900">
+                  Optional Cloud Sync Account
+                </div>
+                <p className="text-xs text-slate-600">
+                  Sign in with Email &amp; Password to sync projects across Windows, Android, and Web. Every user&apos;s data stays private to their own account.
+                </p>
               </div>
-              <p className="text-xs sm:text-sm text-slate-600">
-                Your projects are stored privately under your account and never
-                shared with other users.
-              </p>
+              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setAuthMode('signin')}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    authMode === 'signin'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuthMode('register')}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    authMode === 'register'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Create Account
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => void signInWithGoogle()}
-              disabled={isBusy || !isOnline}
-              className="min-h-[44px] inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:bg-slate-300"
-            >
-              {isBusy ? (
-                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <LogIn className="w-4 h-4" aria-hidden="true" />
-              )}
-              <span>
-                {!isOnline
-                  ? 'Reconnect to Sign In'
-                  : isBusy
-                    ? busyAction || 'Signing in…'
-                    : 'Sign In with Google'}
-              </span>
-            </button>
+
+            <form onSubmit={handleEmailAuthSubmit} className="space-y-3">
+              <div
+                className={`grid grid-cols-1 gap-2.5 ${
+                  authMode === 'register' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+                }`}
+              >
+                {authMode === 'register' && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Your Name (optional)
+                    </label>
+                    <input
+                      type="text"
+                      autoComplete="name"
+                      value={nameInput}
+                      onChange={(e) => setNameInput(e.target.value)}
+                      placeholder="e.g. Alex Smith"
+                      disabled={isBusy || !isOnline}
+                      className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-600 focus:outline-none disabled:bg-slate-50"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Email Address
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                    placeholder="name@company.com"
+                    disabled={isBusy || !isOnline}
+                    className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-600 focus:outline-none disabled:bg-slate-50"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete={
+                        authMode === 'register' ? 'new-password' : 'current-password'
+                      }
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      placeholder={
+                        authMode === 'register' ? 'Min 6 characters' : 'Your password'
+                      }
+                      disabled={isBusy || !isOnline}
+                      className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white pl-3 pr-10 text-sm text-slate-900 focus:border-sky-600 focus:outline-none disabled:bg-slate-50"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute inset-y-0 right-0 flex items-center px-2.5 text-slate-500 hover:text-slate-800"
+                    >
+                      {showPassword ? (
+                        <EyeOff className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="w-4 h-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={isBusy || !isOnline}
+                    className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-sky-700 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-800 disabled:bg-slate-300"
+                  >
+                    {isBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    ) : authMode === 'register' ? (
+                      <UserPlus className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Mail className="w-4 h-4" aria-hidden="true" />
+                    )}
+                    <span>
+                      {!isOnline
+                        ? 'Reconnect to Sign In'
+                        : isBusy
+                          ? busyAction || 'Working…'
+                          : authMode === 'register'
+                            ? 'Create Cloud Account'
+                            : 'Sign In with Email'}
+                    </span>
+                  </button>
+
+                  {authMode === 'signin' && (
+                    <button
+                      type="button"
+                      onClick={() => void sendPasswordReset(emailInput)}
+                      disabled={isBusy || !isOnline}
+                      className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Forgot / Set Password</span>
+                    </button>
+                  )}
+                </div>
+
+                {!isStandaloneShell && (
+                  <button
+                    type="button"
+                    onClick={() => void signInWithGoogle()}
+                    disabled={isBusy || !isOnline}
+                    className="min-h-[42px] inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <LogIn className="w-4 h-4" aria-hidden="true" />
+                    <span>Continue with Google</span>
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+        ) : !isEmailVerified ? (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <Mail className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-1 min-w-0">
+                <div className="text-sm font-bold text-amber-950">
+                  Verify your email to unlock Cloud Sync
+                </div>
+                <p className="text-xs sm:text-sm text-amber-900">
+                  Signed in as <strong className="font-mono">{user.email}</strong>. Open the
+                  verification email in your inbox (check spam/junk too) and click the link, then
+                  click <strong>I&apos;ve Verified — Continue</strong> below. Your local offline
+                  projects continue working normally in the meantime.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void refreshEmailVerification()}
+                disabled={isBusy || !isOnline}
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-amber-800 disabled:bg-slate-300"
+              >
+                {isBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                )}
+                <span>I&apos;ve Verified — Continue</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void resendVerificationEmail()}
+                disabled={isBusy || !isOnline}
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs sm:text-sm font-semibold text-amber-900 hover:bg-amber-100/60 disabled:opacity-50"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Resend Verification Email</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void signOutFromCloud()}
+                disabled={isBusy}
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <LogOut className="w-4 h-4" aria-hidden="true" />
+                <span>Sign Out</span>
+              </button>
+            </div>
           </div>
         ) : (
           <div className="space-y-4">

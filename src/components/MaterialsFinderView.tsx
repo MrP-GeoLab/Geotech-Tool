@@ -18,6 +18,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { saveOrShareFile } from '../utils/fileExport';
+import {
+  canRunNativeStandaloneMaterialsSearch,
+  runStandaloneMaterialsSearch,
+} from '../utils/clientMaterialsSearch';
 
 export type MaterialSearchRegion = 'UK' | 'EU' | 'US' | 'Global';
 export type SupplierCategoryType =
@@ -412,35 +416,58 @@ export function MaterialsFinderView({
       } catch {
         apiBase = '';
       }
-      const endpoint = apiBase
-        ? `${apiBase}/api/materials/search`
-        : '/api/materials/search';
 
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query: cleaned,
-          region: searchRegion,
-          category,
-        }),
-      });
-
-      const contentType = response.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         throw new Error(
-          'Live price search requires the hosted web server. Use the direct verified supplier links below to open live stock & prices in your browser.'
+          'You are currently offline. Reconnect to the internet to run live supplier searches — your saved Reorder List remains available offline.'
         );
       }
 
-      const payload = (await response.json()) as MaterialSearchResponse & {
-        error?: string;
-      };
+      let payload: MaterialSearchResponse | null = null;
 
-      if (!response.ok) {
-        throw new Error(
-          payload.error || 'Could not retrieve supplier listings right now.'
-        );
+      // In standalone Windows (.exe) and Android (.apk) apps, run live distributor search
+      // natively through the app's allowlisted HTTPS bridge (zero CORS, no web server needed).
+      if (!apiBase && canRunNativeStandaloneMaterialsSearch()) {
+        payload = await runStandaloneMaterialsSearch(cleaned, searchRegion, category);
+      } else {
+        const endpoint = apiBase
+          ? `${apiBase}/api/materials/search`
+          : '/api/materials/search';
+
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query: cleaned,
+            region: searchRegion,
+            category,
+          }),
+        });
+
+        const contentType = response.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          if (canRunNativeStandaloneMaterialsSearch()) {
+            payload = await runStandaloneMaterialsSearch(cleaned, searchRegion, category);
+          } else {
+            throw new Error(
+              'Live price search requires the hosted web server or the latest Windows/Android app build. Use the direct verified supplier links below to open live stock & prices in your browser.'
+            );
+          }
+        } else {
+          const serverPayload = (await response.json()) as MaterialSearchResponse & {
+            error?: string;
+          };
+          if (!response.ok) {
+            throw new Error(
+              serverPayload.error || 'Could not retrieve supplier listings right now.'
+            );
+          }
+          payload = serverPayload;
+        }
+      }
+
+      if (!payload) {
+        throw new Error('Could not retrieve supplier listings right now.');
       }
 
       setResult(payload);
@@ -456,7 +483,7 @@ export function MaterialsFinderView({
         err instanceof Error ? err.message : '';
       const friendly =
         /failed to fetch|networkerror|load failed|unexpected token/i.test(rawMsg)
-          ? 'Live supplier search server is unavailable offline or in standalone desktop/mobile mode. Use the direct supplier links below to check real prices and stock in your browser.'
+          ? 'Could not reach supplier servers right now (offline or blocked network). Use the direct supplier links below to check real prices and stock in your browser.'
           : rawMsg || 'Supplier search failed. Check your connection and try again.';
       setError(friendly);
     } finally {
